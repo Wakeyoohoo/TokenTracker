@@ -13,6 +13,8 @@ final class TokenTrackerViewModel: ObservableObject {
     @Published var lastRefreshTime: Date?
     @Published var showSettings = false
     @Published var showAddProvider = false
+    /// Non-nil when a Keychain migration or write failed; the message never contains key values.
+    @Published var storageWarning: String?
     
     private var lastRefreshAttempt = Date.distantPast
     /// Polling interval in seconds
@@ -144,6 +146,10 @@ final class TokenTrackerViewModel: ObservableObject {
     static let shared = TokenTrackerViewModel()
     
     private init() {
+        let failedAccounts = SecretStore.shared.migrateLegacyDefaults()
+        if !failedAccounts.isEmpty {
+            storageWarning = "有 \(failedAccounts.count) 个 API Key 未能迁移到 Keychain，旧值已保留：\(failedAccounts.joined(separator: "、"))"
+        }
         loadProviders()
         syncLaunchAtLoginStatus()
     }
@@ -162,13 +168,13 @@ final class TokenTrackerViewModel: ObservableObject {
             if UserDefaults.standard.object(forKey: "provider_\(id)_showInStatusBar") != nil {
                 allConfigs[i].showInStatusBar = UserDefaults.standard.bool(forKey: "provider_\(id)_showInStatusBar")
             }
-            allConfigs[i].apiKey = allConfigs[i].providerType == .codexLocal ? "" : (APIKeyStore.shared.read(for: id) ?? "")
+            allConfigs[i].apiKey = allConfigs[i].providerType == .codexLocal ? "" : (SecretStore.shared.read(for: id) ?? "")
         }
         
         // Load custom providers from config files
         let customProviders = configManager.loadCustomProviders()
         for var custom in customProviders {
-            custom.apiKey = APIKeyStore.shared.read(for: custom.id) ?? ""
+            custom.apiKey = SecretStore.shared.read(for: custom.id) ?? custom.apiKey
             custom.isEnabled = UserDefaults.standard.bool(forKey: "provider_\(custom.id)_enabled")
             if UserDefaults.standard.object(forKey: "provider_\(custom.id)_showInStatusBar") != nil {
                 custom.showInStatusBar = UserDefaults.standard.bool(forKey: "provider_\(custom.id)_showInStatusBar")
@@ -180,12 +186,17 @@ final class TokenTrackerViewModel: ObservableObject {
     }
     
     func saveProvider(_ config: ProviderConfig) {
-        // Save API key to local defaults storage
+        // Keys go to the Keychain only; a failed write leaves the previous value in place.
         if config.providerType != .codexLocal {
-            if !config.apiKey.isEmpty {
-                APIKeyStore.shared.save(config.apiKey, for: config.id)
-            } else {
-                APIKeyStore.shared.delete(for: config.id)
+            do {
+                if config.apiKey.isEmpty {
+                    try SecretStore.shared.delete(for: config.id)
+                } else {
+                    try SecretStore.shared.save(config.apiKey, for: config.id)
+                }
+                storageWarning = nil
+            } catch {
+                reportStorageFailure(error)
             }
         }
         
@@ -201,6 +212,10 @@ final class TokenTrackerViewModel: ObservableObject {
         }
     }
     
+    private func reportStorageFailure(_ error: Error) {
+        storageWarning = "API Key 保存到 Keychain 失败：\(error.localizedDescription)"
+    }
+
     func addCustomProvider(_ config: ProviderConfig) {
         do {
             try configManager.saveCustomProvider(config)
@@ -216,7 +231,11 @@ final class TokenTrackerViewModel: ObservableObject {
     func deleteProvider(_ config: ProviderConfig) {
         guard !config.isBuiltIn else { return }
         configManager.deleteCustomProvider(id: config.id)
-        APIKeyStore.shared.delete(for: config.id)
+        do {
+            try SecretStore.shared.delete(for: config.id)
+        } catch {
+            reportStorageFailure(error)
+        }
         UserDefaults.standard.removeObject(forKey: "provider_\(config.id)_enabled")
         providers.removeAll { $0.id == config.id }
         usageData.removeValue(forKey: config.id)
