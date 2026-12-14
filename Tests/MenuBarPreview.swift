@@ -43,6 +43,8 @@ struct MenuBarPreview {
             primary: CodexQuotaWindow(usedPercent: 30, windowMinutes: 300, resetsAt: now.addingTimeInterval(7200)),
             secondary: CodexQuotaWindow(usedPercent: 80, windowMinutes: 10080, resetsAt: now.addingTimeInterval(172800)),
             observedAt: now)
+        var onlineUsage = usage
+        onlineUsage.codexQuota?.source = .online
         var deepseekUsage = UsageData.empty(providerId: deepseek.id, providerName: deepseek.displayName)
         deepseekUsage.currency = "CNY"
         deepseekUsage.remainingBalance = 5.9
@@ -72,6 +74,7 @@ struct MenuBarPreview {
                 .padding(.horizontal, 12).frame(height: 34)
                 .background(Color(red: 0.12, green: 0.14, blue: 0.18)).clipShape(RoundedRectangle(cornerRadius: 8))
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: codex, usage: usage)
+            ProviderCardView(viewModel: TokenTrackerViewModel(), config: codex, usage: onlineUsage)
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: deepseek, usage: deepseekUsage)
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: minimax, usage: minimaxUsage)
             HStack(spacing: 20) {

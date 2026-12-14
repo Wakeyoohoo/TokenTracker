@@ -230,17 +230,17 @@ struct SettingsView: View {
                 .padding(.horizontal, 4)
 
                 if config.providerType == .codexLocal {
-                    GroupBox("Codex 本地只读统计") {
+                    GroupBox("Codex 额度") {
                         VStack(alignment: .leading, spacing: 8) {
-                            Label("无需 API Key 或 Cookie", systemImage: "lock.shield")
+                            Label("无需 API Key，使用本机 Codex 登录", systemImage: "lock.shield")
                                 .font(.subheadline)
-                            Text("只读取本机 Codex 会话中的额度快照，不登录、不启动 CLI、不联网。启用后按刷新间隔读取；刷新不会请求服务端更新额度。")
+                            Text("优先读取 ~/.codex/auth.json 并在线查询订阅额度；网络失败、401 或响应结构变化时，自动回退到本机会话快照。token 只用于本机请求，不写回、不记录。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Text("快照可能来自不同账号或工作区，无法校验当前登录身份。最近 14 天日志中没有记录时显示未知；超过 15 分钟或跨过重置时间会标记为旧快照。")
+                            Text("在线数据超过 15 分钟或跨过重置时间会标记为旧快照；本机快照可能来自不同账号或工作区，无法校验当前登录身份。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Button("读取本地快照") {
+                            Button("刷新 Codex 额度") {
                                 Task { await viewModel.fetchUsage(for: config) }
                             }
                             .disabled(viewModel.isRefreshing)
@@ -343,7 +343,9 @@ struct SettingsView: View {
                                     .help("复制错误信息")
                                 }
                             } else {
-                                Label(config.providerType == .codexLocal ? "已读取本地快照" : "已连接 ✓", systemImage: "checkmark.circle")
+                                Label(config.providerType == .codexLocal
+                                      ? (usage.codexQuota?.resolvedSource == .online ? "已获取在线额度" : "已读取本地快照")
+                                      : "已连接 ✓", systemImage: "checkmark.circle")
                                     .font(.caption)
                                     .foregroundColor(.green)
                             }
