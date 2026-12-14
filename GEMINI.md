@@ -4,10 +4,10 @@ TokenTracker is a native macOS menu bar application designed to aggregate and di
 
 ## Project Overview
 
-- **Main Technologies:** Swift 5.9, SwiftUI (MenuBarExtra), macOS 14.0+ (Sonoma).
+- **Main Technologies:** Swift 5.9, SwiftUI with AppKit NSStatusItem/NSPopover, macOS 14.0+ (Sonoma).
 - **Architecture:** Plugin-based `Provider` system. Each provider implements the `UsageProvider` protocol.
 - **Configuration:** 
-  - **API Keys:** Stored securely in the macOS Keychain.
+  - **Credentials:** Codex local snapshots require no credentials.
   - **Custom Providers:** Defined via JSON files in `~/.config/tokentracker/providers/`.
 - **Core Features:** 
   - Real-time usage tracking in the menu bar.
@@ -58,7 +58,7 @@ The output will be located in `./dist/TokenTracker.dmg`.
 
 ## Key Files
 
-- `TokenTracker/TokenTrackerApp.swift`: App entry point using `MenuBarExtra`.
+- `TokenTracker/TokenTrackerApp.swift`: App entry point using `NSStatusItem` and `NSPopover`.
 - `TokenTracker/Providers/UsageProvider.swift`: Interface definition for data fetching logic.
 - `TokenTracker/Storage/ConfigFileManager.swift`: Handles persistent storage of custom provider configurations.
 - `TokenTracker/ViewModels/TokenTrackerViewModel.swift`: Centralized logic for refreshing data across all active providers.

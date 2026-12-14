@@ -67,9 +67,7 @@ struct SettingsView: View {
                     List(selection: $selectedProviderId) {
                         ForEach(filteredProviders) { config in
                             HStack(spacing: 8) {
-                                Circle()
-                                    .fill(config.brandColor)
-                                    .frame(width: 8, height: 8)
+                                ProviderIconView(config: config, size: 16)
                                 Text(config.displayName)
                                     .font(.subheadline)
                                     .fontWeight(.medium)
@@ -198,9 +196,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 14) {
                 // Provider name & icon
                 HStack {
-                    Image(systemName: config.iconName)
-                        .font(.title2)
-                        .foregroundColor(config.brandColor)
+                    ProviderIconView(config: config, size: 24)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(config.displayName)
                             .font(.title3)
@@ -233,51 +229,72 @@ struct SettingsView: View {
                 }
                 .padding(.horizontal, 4)
 
-                GroupBox("连接配置") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(config.providerType == .claudeWeb ? "Session Key (Cookie)" : "API Key")
+                if config.providerType == .codexLocal {
+                    GroupBox("Codex 本地只读统计") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("无需 API Key 或 Cookie", systemImage: "lock.shield")
+                                .font(.subheadline)
+                            Text("只读取本机 Codex 会话中的额度快照，不登录、不启动 CLI、不联网。启用后按刷新间隔读取；刷新不会请求服务端更新额度。")
                                 .font(.caption)
-                                .foregroundColor(.secondary)
-                            SecureField(config.providerType == .claudeWeb ? "输入 session_key (来自 Cookie)" : "输入 API Key", text: $viewModel.providers[index].apiKey)
-                                .textFieldStyle(.roundedBorder)
-                                .onChange(of: viewModel.providers[index].apiKey) { _, _ in
-                                    viewModel.saveProvider(viewModel.providers[index])
-                                }
-                            
-                            if config.providerType == .claudeWeb {
-                                Text("此项非 API Key，请登录 claude.ai 从浏览器 Cookie 中获取 session_key 的值。")
-                                    .font(.system(size: 10))
-                                    .foregroundColor(.secondary)
-                                    .padding(.top, 2)
+                                .foregroundStyle(.secondary)
+                            Text("快照可能来自不同账号或工作区，无法校验当前登录身份。最近 14 天日志中没有记录时显示未知；超过 15 分钟或跨过重置时间会标记为旧快照。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("读取本地快照") {
+                                Task { await viewModel.fetchUsage(for: config) }
                             }
+                            .disabled(viewModel.isRefreshing)
                         }
-
-                        HStack {
-                            if config.providerType == .claudeWeb {
-                                Button(action: {
-                                    showClaudeLogin = true
-                                }) {
-                                    Label("登录并自动获取", systemImage: "safari")
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .padding(.top, 4)
-                            }
-
-                            Button("测试连接 API") {
-                                Task { await viewModel.fetchUsage(for: viewModel.providers[index]) }
-                            }
-                            .disabled(viewModel.providers[index].apiKey.isEmpty)
-
-                            Button("刷新该平台") {
-                                Task { await viewModel.fetchUsage(for: viewModel.providers[index]) }
-                            }
-                            .disabled(viewModel.isRefreshing || viewModel.providers[index].apiKey.isEmpty)
-                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 4)
+                } else {
+                    GroupBox("连接配置") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(config.providerType == .claudeWeb ? "Session Key (Cookie)" : "API Key")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                SecureField(config.providerType == .claudeWeb ? "输入 session_key (来自 Cookie)" : "输入 API Key", text: $viewModel.providers[index].apiKey)
+                                    .textFieldStyle(.roundedBorder)
+                                    .onChange(of: viewModel.providers[index].apiKey) { _, _ in
+                                        viewModel.saveProvider(viewModel.providers[index])
+                                    }
+
+                                if config.providerType == .claudeWeb {
+                                    Text("此项非 API Key，请登录 claude.ai 从浏览器 Cookie 中获取 session_key 的值。")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(.secondary)
+                                        .padding(.top, 2)
+                                }
+                            }
+
+                            HStack {
+                                if config.providerType == .claudeWeb {
+                                    Button(action: {
+                                        showClaudeLogin = true
+                                    }) {
+                                        Label("登录并自动获取", systemImage: "safari")
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .padding(.top, 4)
+                                }
+
+                                Button("测试连接 API") {
+                                    Task { await viewModel.fetchUsage(for: viewModel.providers[index]) }
+                                }
+                                .disabled(viewModel.providers[index].apiKey.isEmpty)
+
+                                Button("刷新该平台") {
+                                    Task { await viewModel.fetchUsage(for: viewModel.providers[index]) }
+                                }
+                                .disabled(viewModel.isRefreshing || viewModel.providers[index].apiKey.isEmpty)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
+                    }
                 }
 
                 // Provider type info
@@ -326,7 +343,7 @@ struct SettingsView: View {
                                     .help("复制错误信息")
                                 }
                             } else {
-                                Label("已连接 ✓", systemImage: "checkmark.circle")
+                                Label(config.providerType == .codexLocal ? "已读取本地快照" : "已连接 ✓", systemImage: "checkmark.circle")
                                     .font(.caption)
                                     .foregroundColor(.green)
                             }

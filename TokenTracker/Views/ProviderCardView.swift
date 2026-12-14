@@ -1,370 +1,291 @@
 import SwiftUI
 
-/// Card view for a single provider showing usage, tokens, quota progress
+/// Shared card layout for balances, subscription quotas, and local observations.
 struct ProviderCardView: View {
     @ObservedObject var viewModel: TokenTrackerViewModel
     let config: ProviderConfig
     let usage: UsageData
-    
+
     @State private var isExpanded = false
-    
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var secondaryText: Color {
+        colorScheme == .dark ? Color(hex: "C4C6CE") : Color.secondary
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // Header row: icon + name + cost
-            HStack {
-                Circle()
-                    .fill(config.brandColor)
-                    .frame(width: 8, height: 8)
-                
-                Image(systemName: config.iconName)
-                    .font(.caption)
-                    .foregroundColor(config.brandColor)
-                
-                Text(config.displayName)
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                
-                Spacer()
-                
-                if isCurrencyQuota, let total = usage.totalQuota, total > 0 {
-                    Text("总量 \(total.formattedBalanceValue(usage.currency))")
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                        .foregroundColor(config.brandColor)
-                } else if let total = usage.totalQuota, total > 0 {
-                    Text("总量 \(total.formattedQuotaValue)")
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                        .foregroundColor(config.brandColor)
-                } else if usage.cost > 0 {
-                    Text(usage.cost.formattedCurrency(usage.currency))
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                        .foregroundColor(config.brandColor)
+        Group {
+            if viewModel.isPopoverVisible {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    cardContent(now: context.date)
                 }
-            }
-            
-            // Error message
-            if let error = usage.errorMessage {
-                Text(error)
-                    .font(.caption2)
-                    .foregroundColor(.orange)
-                    .textSelection(.enabled)
-            }
-            
-            // Token counts
-            if usage.inputTokens > 0 || usage.outputTokens > 0 {
-                HStack(spacing: 12) {
-                    Label("In: \(usage.inputTokens.formattedTokens)", systemImage: "arrow.down.circle")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                    Label("Out: \(usage.outputTokens.formattedTokens)", systemImage: "arrow.up.circle")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                    Spacer()
-                    Text("Total: \(usage.totalTokens.formattedTokens)")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                }
-            }
-            
-            // Quota & Balance Info
-            if let percentage = usage.usagePercentage {
-                // Show full progress bar when quota info is fully available
-                VStack(alignment: .leading, spacing: 2) {
-                    GeometryReader { geometry in
-                        ZStack(alignment: .leading) {
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(Color.gray.opacity(0.2))
-                                .frame(height: 6)
-                            
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(progressColor(percentage))
-                                .frame(width: geometry.size.width * CGFloat(percentage), height: 6)
-                        }
-                    }
-                    .frame(height: 6)
-                    
-                    HStack {
-                        Text(percentage.formattedPercentage)
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-
-                        Spacer()
-
-                        if let total = usage.totalQuota {
-                            if let used = usage.usedAmount, used > 0 {
-                                Text("已用 \(formatBalance(used)) / \(formatBalance(total))")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                                    .monospacedDigit()
-                            } else if let remaining = usage.remainingBalance {
-                                Text("剩余 \(formatBalance(remaining)) / \(formatBalance(total))")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                                    .monospacedDigit()
-                            }
-                        } else {
-                            if let remaining = usage.remainingBalance {
-                                Text("剩余: \(remaining.formattedCurrency(usage.currency))")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
-
-                            if let total = usage.totalQuota {
-                                Text("/ \(total.formattedCurrency(usage.currency))")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                    }
-                }
-            } else if let remaining = usage.remainingBalance {
-                HStack {
-                    Spacer()
-                    if let total = usage.totalQuota {
-                        if let used = usage.usedAmount, used > 0 {
-                            Text("已用 \(formatBalance(used)) / \(formatBalance(total))")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                                .monospacedDigit()
-                        } else {
-                            Text("剩余 \(formatBalance(remaining)) / \(formatBalance(total))")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                                .monospacedDigit()
-                        }
-                    } else {
-                        Text("剩余余额: \(remaining.formattedCurrency(usage.currency))")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-
-            if let refreshExpiryTimestamp = usage.refreshExpiryTimestamp {
-                HStack {
-                    Spacer()
-                    // 优化：当面板隐藏时，通过 .id() 强制销毁并重新挂载，从而真正释放 TimelineView 的内部计时器
-                    if viewModel.isPopoverVisible {
-                        TimelineView(.periodic(from: .now, by: 60.0)) { context in
-                            Text("重置:" + resetCountdownText(expiryTimestamp: refreshExpiryTimestamp, now: context.date))
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                                .monospacedDigit()
-                        }
-                        .id("TimelineView-Main-\(config.id)")
-                    } else {
-                        Text("重置:" + resetCountdownText(expiryTimestamp: refreshExpiryTimestamp, now: Date()))
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                            .monospacedDigit()
-                    }
-                }
-            }
-            if let weeklyRefreshExpiryTimestamp = usage.weeklyRefreshExpiryTimestamp {
-                HStack {
-                    Spacer()
-                    if viewModel.isPopoverVisible {
-                        TimelineView(.periodic(from: .now, by: 60.0)) { context in
-                            Text("周重置:" + resetCountdownText(expiryTimestamp: weeklyRefreshExpiryTimestamp, now: context.date))
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                                .monospacedDigit()
-                        }
-                        .id("TimelineView-Weekly-\(config.id)")
-                    } else {
-                        Text("周重置:" + resetCountdownText(expiryTimestamp: weeklyRefreshExpiryTimestamp, now: Date()))
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                            .monospacedDigit()
-                    }
-                }
-            }
-            
-            // Model breakdown (expandable)
-            if !usage.modelBreakdown.isEmpty {
-                Divider().padding(.vertical, 2)
-                
-                Button(action: { withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { isExpanded.toggle() } }) {
-                    HStack {
-                        Text(isMiniMax ? "模型额度明细" : "模型消耗明细")
-                            .font(.caption)
-                            .fontWeight(.medium)
-                        
-                        Spacer()
-                        
-                        Text("\(usage.modelBreakdown.count) 个")
-                            .font(.caption2)
-                        
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.caption2)
-                    }
-                    .foregroundColor(.secondary)
-                    .contentShape(Rectangle()) // Make the whole row click-friendly
-                }
-                .buttonStyle(.borderless)
-                .focusable(false)
-                
-                if isExpanded {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(usage.modelBreakdown) { model in
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack {
-                                    Text(model.modelName)
-                                        .font(.caption2)
-                                        .foregroundColor(.primary)
-                                    Spacer()
-                                    if (model.totalQuota ?? 0) > 0, let remaining = modelRemaining(model), let total = model.totalQuota {
-                                        let used = max(total - remaining, 0)
-                                        Text("已用 \(formatBalance(used)) / \(formatBalance(total))")
-                                            .font(.caption2)
-                                            .foregroundColor(.secondary)
-                                            .monospacedDigit()
-                                    } else {
-                                        Text(model.cost.formattedCurrency(usage.currency))
-                                            .font(.caption2)
-                                            .foregroundColor(.secondary)
-                                            .monospacedDigit()
-                                    }
-                                }
-
-                                if let refreshExpiryTimestamp = model.refreshExpiryTimestamp {
-                                    if viewModel.isPopoverVisible {
-                                        TimelineView(.periodic(from: .now, by: 60.0)) { context in
-                                            Text("重置:" + resetCountdownText(expiryTimestamp: refreshExpiryTimestamp, now: context.date))
-                                                .font(.system(size: 9))
-                                                .foregroundColor(.secondary)
-                                                .monospacedDigit()
-                                        }
-                                        .id("TimelineView-ModelReset-\(model.id)")
-                                    } else {
-                                        Text("重置:" + resetCountdownText(expiryTimestamp: refreshExpiryTimestamp, now: Date()))
-                                            .font(.system(size: 9))
-                                            .foregroundColor(.secondary)
-                                            .monospacedDigit()
-                                    }
-                                }
-
-                                if let weeklyRefreshExpiryTimestamp = model.weeklyRefreshExpiryTimestamp {
-                                    if viewModel.isPopoverVisible {
-                                        TimelineView(.periodic(from: .now, by: 60.0)) { context in
-                                            Text("周重置:" + resetCountdownText(expiryTimestamp: weeklyRefreshExpiryTimestamp, now: context.date))
-                                                .font(.system(size: 9))
-                                                .foregroundColor(.secondary)
-                                                .monospacedDigit()
-                                        }
-                                        .id("TimelineView-ModelWeekly-\(model.id)")
-                                    } else {
-                                        Text("周重置:" + resetCountdownText(expiryTimestamp: weeklyRefreshExpiryTimestamp, now: Date()))
-                                            .font(.system(size: 9))
-                                            .foregroundColor(.secondary)
-                                            .monospacedDigit()
-                                    }
-                                }
-                                
-                                // Model-specific progress bar (e.g. for MiniMax quotas)
-                                if let total = model.totalQuota, total > 0 {
-                                    let used = modelRemaining(model) != nil
-                                        ? max(total - (modelRemaining(model) ?? 0), 0)
-                                        : model.cost
-                                    let percentage = min(used / total, 1.0)
-                                    HStack {
-                                        Text(percentage.formattedPercentage)
-                                            .font(.system(size: 9))
-                                            .foregroundColor(.secondary)
-                                            .frame(width: 32, alignment: .leading)
-                                        
-                                        GeometryReader { geometry in
-                                            ZStack(alignment: .leading) {
-                                                RoundedRectangle(cornerRadius: 2)
-                                                    .fill(Color.gray.opacity(0.15))
-                                                    .frame(height: 3)
-                                                
-                                                RoundedRectangle(cornerRadius: 2)
-                                                    .fill(progressColor(percentage))
-                                                    .frame(width: geometry.size.width * CGFloat(percentage), height: 3)
-                                            }
-                                        }
-                                        .frame(height: 3)
-                                        
-                                        if let remaining = modelRemaining(model) {
-                                            let used = max(total - remaining, 0)
-                                            Text("已用 \(formatBalance(used)) / \(formatBalance(total))")
-                                                .font(.system(size: 9))
-                                                .foregroundColor(.secondary)
-                                                .monospacedDigit()
-                                        } else {
-                                            Text("\(model.cost.formattedCurrency("")) / \(total.formattedCurrency(""))")
-                                                .font(.system(size: 9))
-                                                .foregroundColor(.secondary)
-                                                .monospacedDigit()
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-                    }
-                    .padding(8)
-                    .background(Color.secondary.opacity(0.05))
-                    .cornerRadius(6)
-                    .padding(.top, 2)
-                }
+            } else {
+                cardContent(now: Date())
             }
         }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(config.brandColor.opacity(0.2), lineWidth: 1)
-        )
-    }
-    
-    private func progressColor(_ percentage: Double) -> Color {
-        if percentage > 0.9 { return .red }
-        if percentage > 0.7 { return .orange }
-        return config.brandColor
+        .padding(12)
+        // Opaque dark surfaces keep contrast stable over bright windows behind the popover.
+        .background(RoundedRectangle(cornerRadius: 10).fill(
+            colorScheme == .dark ? Color(hex: "292B31") : Color.primary.opacity(0.035)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(
+            config.brandColor.opacity(colorScheme == .dark ? 0.38 : 0.16), lineWidth: 1))
     }
 
-    private var isMiniMax: Bool {
-        config.providerType == .miniMax
+    private func cardContent(now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                ProviderIconView(config: config, size: 18)
+                Text(config.providerType == .codexLocal ? "Codex" : config.displayName)
+                    .font(.subheadline).fontWeight(.semibold)
+                Spacer()
+                Text(sourceLabel)
+                    .font(.caption2).foregroundStyle(secondaryText)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(Color.secondary.opacity(0.08), in: Capsule())
+            }
+
+            if let error = usage.errorMessage {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.caption2).foregroundStyle(.orange).textSelection(.enabled)
+            }
+
+            if config.providerType == .codexLocal {
+                codexRow(usage.codexQuota?.primary, fallback: "短周期", now: now)
+                codexRow(usage.codexQuota?.secondary, fallback: "长周期", now: now)
+                if usage.codexQuota?.isStale(at: now) == true {
+                    Label("旧快照，仅供参考；正常使用 Codex 后刷新。", systemImage: "clock.badge.exclamationmark")
+                        .font(.caption2).foregroundStyle(.orange)
+                }
+            } else {
+                if config.providerType == .miniMax && isPercentQuota {
+                    quotaRow(label: "5h", remaining: remainingAmount, reset: usage.refreshExpiryTimestamp, now: now)
+                    quotaRow(label: "7d", remaining: usage.weeklyRemainingPercent,
+                             reset: usage.weeklyRefreshExpiryTimestamp, now: now)
+                } else {
+                    providerSummary(now: now)
+                }
+            }
+
+            if usage.totalTokens > 0 {
+                HStack {
+                    Text("输入 \(usage.inputTokens.formattedTokens)")
+                    Text("输出 \(usage.outputTokens.formattedTokens)")
+                    Spacer()
+                    Text("合计 \(usage.totalTokens.formattedTokens)")
+                }
+                .font(.caption2).foregroundStyle(secondaryText).monospacedDigit()
+            }
+
+            if !usage.modelBreakdown.isEmpty {
+                modelDetails(now: now)
+            }
+
+            HStack {
+                Text(config.providerType == .codexLocal ? "快照记录" : "更新")
+                Spacer()
+                Text(config.providerType == .codexLocal && usage.codexQuota == nil ? "—"
+                     : observationTime.formatted(date: .abbreviated, time: .shortened))
+                    .monospacedDigit()
+            }
+            .font(.caption2).foregroundStyle(secondaryText)
+
+            if config.providerType == .codexLocal {
+                Text("本机快照，未核验当前账号或工作区")
+                    .font(.caption2).foregroundStyle(secondaryText)
+                    .help("只读本机日志，不主动查询账号。快照可能过期，不代表 API 余额或 Token 消耗。")
+            }
+        }
+    }
+
+    private func codexRow(_ window: CodexQuotaWindow?, fallback: String, now: Date) -> some View {
+        metricRow(
+            title: "\(window?.compactLabel(fallback: fallback) ?? fallback) · 剩余",
+            value: window.map { percent($0.remainingPercent) } ?? "—",
+            remainingFraction: window.map { $0.remainingPercent / 100 },
+            detail: window.map { "已用 \(percent($0.usedPercent))" } ?? "额度未提供",
+            trailing: window.map { resetText($0.resetsAt?.timeIntervalSince1970, now: now) })
+    }
+
+    private func quotaRow(label: String, remaining: Double?, reset: TimeInterval?, now: Date) -> some View {
+        metricRow(title: "\(label) · 剩余", value: remaining.map(percent) ?? "—",
+                  remainingFraction: remaining.map { $0 / 100 },
+                  detail: remaining.map { "已用 \(percent(100 - $0))" } ?? "额度未提供",
+                  trailing: resetText(reset, now: now))
+    }
+
+    private func providerSummary(now: Date) -> some View {
+        // DeepSeek supplies a current balance, not a lifetime allowance. Do not draw
+        // a quota bar from the old provider's synthetic totalQuota/usedAmount values.
+        let percentage = config.providerType == .deepSeek ? nil : usage.usagePercentage
+        let remaining = remainingAmount
+        let isPercentage = isPercentQuota
+        let title = isCurrencyQuota ? "账户 · 剩余余额" : "当前额度 · 剩余"
+        let value = remaining.map { isPercentage ? percent($0) : formatAmount($0) }
+            ?? (usage.cost > 0 ? formatAmount(usage.cost) : "—")
+        let detail: String
+        if config.providerType == .deepSeek {
+            detail = "可用余额"
+        } else if let percentage = percentage {
+            detail = "已用 \(percent(percentage * 100))"
+        } else if let total = usage.totalQuota {
+            detail = "总量 \(formatAmount(total))"
+        } else {
+            detail = usage.cost > 0 ? "统计费用" : "尚无额度数据"
+        }
+        return VStack(alignment: .leading, spacing: 5) {
+            metricRow(title: remaining == nil && usage.cost > 0 ? "统计费用" : title,
+                      value: value, remainingFraction: percentage.map { 1 - $0 }, detail: detail,
+                      trailing: usage.refreshExpiryTimestamp.map { resetText($0, now: now) })
+            if let weekly = usage.weeklyRefreshExpiryTimestamp {
+                HStack {
+                    Text("周额度重置")
+                    Spacer()
+                    Text(resetText(weekly, now: now))
+                }
+                .font(.caption2).foregroundStyle(secondaryText).monospacedDigit()
+            }
+        }
+    }
+
+    private func metricRow(title: String, value: String, remainingFraction: Double?,
+                           detail: String, trailing: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.caption).foregroundStyle(secondaryText)
+                Spacer()
+                Text(value).font(.system(size: 14, weight: .semibold)).monospacedDigit()
+            }
+            if let fraction = remainingFraction, fraction.isFinite {
+                let remaining = min(max(fraction, 0), 1)
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(colorScheme == .dark ? Color.white.opacity(0.14) : Color.secondary.opacity(0.13))
+                        Capsule().fill(progressColor(used: 1 - remaining))
+                            .frame(width: geometry.size.width * remaining)
+                    }
+                }
+                .frame(height: 6)
+                .accessibilityLabel("剩余 \(percent(remaining * 100))")
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(detail)
+                Spacer(minLength: 4)
+                if let trailing = trailing { Text(trailing).multilineTextAlignment(.trailing) }
+            }
+            .font(.caption2).foregroundStyle(secondaryText).monospacedDigit()
+        }
+    }
+
+    private func modelDetails(now: Date) -> some View {
+        VStack(spacing: 10) {
+            Divider()
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { isExpanded.toggle() }
+            } label: {
+                HStack {
+                    Text(config.providerType == .miniMax ? "模型额度明细" : "模型消耗明细")
+                    Spacer()
+                    Text("\(usage.modelBreakdown.count) 个")
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                }
+                .font(.caption).foregroundStyle(secondaryText).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).focusable(false)
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(usage.modelBreakdown) { model in
+                        let remaining = isPercentQuota ? model.remainingQuota : model.remainingQuota
+                            ?? model.totalQuota.map { max($0 - model.cost, 0) }
+                        let fraction = model.totalQuota.flatMap { total in
+                            total > 0 ? remaining.map { $0 / total } : nil
+                        }
+                        Text(model.modelName).font(.caption).fontWeight(.medium)
+                        if config.providerType == .miniMax && isPercentQuota {
+                            quotaRow(label: "5h", remaining: remaining, reset: model.refreshExpiryTimestamp, now: now)
+                            quotaRow(label: "7d", remaining: model.weeklyRemainingPercent,
+                                     reset: model.weeklyRefreshExpiryTimestamp, now: now)
+                        } else {
+                            metricRow(title: "剩余",
+                                      value: remaining.map { isPercentQuota ? percent($0) : formatAmount($0) }
+                                        ?? model.cost.formattedCurrency(usage.currency),
+                                      remainingFraction: fraction,
+                                      detail: fraction.map { "已用 \(percent((1 - $0) * 100))" } ?? "消耗金额",
+                                      trailing: model.refreshExpiryTimestamp.map { resetText($0, now: now) })
+                        }
+                        if model.totalTokens > 0 {
+                            Text("输入 \(model.inputTokens.formattedTokens) · 输出 \(model.outputTokens.formattedTokens)")
+                                .font(.caption2).foregroundStyle(secondaryText).monospacedDigit()
+                        }
+                        if !isPercentQuota, let weekly = model.weeklyRefreshExpiryTimestamp {
+                            Text("周重置 · " + resetText(weekly, now: now))
+                                .font(.caption2).foregroundStyle(secondaryText)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(Color.secondary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
+    private var observationTime: Date { usage.codexQuota?.observedAt ?? usage.fetchedAt }
+
+    private var sourceLabel: String {
+        switch config.providerType {
+        case .codexLocal: return "本机快照"
+        case .deepSeek: return "API 余额"
+        case .miniMax: return isPercentQuota ? "订阅额度" : "API 额度"
+        default: return "用量统计"
+        }
+    }
+
+    private var isPercentQuota: Bool {
+        usage.currency == "Percent"
+            || (config.providerType == .miniMax && !usage.modelBreakdown.isEmpty
+                && usage.modelBreakdown.allSatisfy { $0.totalQuota == 100 })
     }
 
     private var isCurrencyQuota: Bool {
         let currency = usage.currency
-        return !currency.isEmpty && currency != "Tokens" && currency != "Percent" && !currency.contains("单位") && !currency.contains("额度")
+        return !currency.isEmpty && currency != "Tokens" && currency != "Percent"
+            && !currency.contains("单位") && !currency.contains("额度")
     }
 
-    private func formatBalance(_ value: Double) -> String {
-        if isCurrencyQuota {
-            return value.formattedBalanceValue(usage.currency)
-        } else {
-            return value.formattedQuotaValue
-        }
-    }
-
-    private func modelRemaining(_ model: ModelUsage) -> Double? {
-        if let remaining = model.remainingQuota {
-            return remaining
-        }
-        if let total = model.totalQuota {
-            return max(total - model.cost, 0)
+    private var remainingAmount: Double? {
+        if let remaining = usage.remainingBalance { return remaining }
+        // Preserve a real zero even when older providers encode an exhausted balance as nil.
+        if config.providerType != .deepSeek, let total = usage.totalQuota, let used = usage.usedAmount {
+            return max(total - used, 0)
         }
         return nil
     }
 
-    private func resetCountdownText(expiryTimestamp: TimeInterval, now: Date) -> String {
-        let remainingSeconds = max(Int(expiryTimestamp - now.timeIntervalSince1970), 0)
-        if remainingSeconds == 0 {
-            return "已到"
-        }
-        let roundedMinutes = Int(ceil(Double(remainingSeconds) / 60.0))
-        let hours = roundedMinutes / 60
-        let minutes = roundedMinutes % 60
-        return "\(hours)小时\(minutes)分钟"
+    private func formatAmount(_ value: Double) -> String {
+        isCurrencyQuota ? value.formattedBalanceValue(usage.currency) : value.formattedQuotaValue
+    }
+
+    private func percent(_ value: Double) -> String {
+        value.isFinite ? String(format: "%.0f%%", value) : "—"
+    }
+
+    private func progressColor(used: Double) -> Color {
+        if used > 0.9 { return .red }
+        if used > 0.7 { return .orange }
+        return config.brandColor
+    }
+
+    private func resetText(_ timestamp: TimeInterval?, now: Date) -> String {
+        guard let timestamp = timestamp, timestamp.isFinite else { return "重置时间未知" }
+        let seconds = max(timestamp - now.timeIntervalSince1970, 0)
+        guard seconds > 0 else { return "待重置数据更新" }
+        let roundedMinutes = ceil(seconds / 60)
+        guard roundedMinutes < Double(Int.max) else { return "重置时间未知" }
+        let minutes = Int(roundedMinutes)
+        let days = minutes / 1440
+        let hours = (minutes % 1440) / 60
+        let remainder = minutes % 60
+        if days > 0 { return "\(days)天\(hours)小时后重置" }
+        return "\(hours)小时\(remainder)分钟后重置"
     }
 }

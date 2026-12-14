@@ -3,21 +3,36 @@ import SwiftUI
 /// Main menu bar popup view showing all provider usage data
 struct MenuBarView: View {
     @ObservedObject var viewModel: TokenTrackerViewModel
+    var maximumHeight: CGFloat = 900
+    var onHeightChange: (CGFloat) -> Void = { _ in }
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var measuredHeights: [String: CGFloat] = [:]
+
+    private var chromeHeight: CGFloat {
+        (measuredHeights["header"] ?? 40) + (measuredHeights["footer"] ?? 46) + 2
+    }
+
+    private var panelHeight: CGFloat {
+        guard let content = measuredHeights["content"] else { return min(650, maximumHeight) }
+        return min(maximumHeight, ceil(chromeHeight + content))
+    }
     
     var body: some View {
         VStack(spacing: 0) {
             // Header
             headerView
+                .measurePanelHeight("header")
             
             Divider()
             
             if viewModel.enabledProviders.isEmpty {
                 emptyStateView
+                    .measurePanelHeight("content")
             } else {
                 // Provider cards
                 ScrollView {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 10) {
                         ForEach(viewModel.enabledProviders) { config in
                             if let usage = viewModel.usageData[config.id] {
                                 ProviderCardView(viewModel: viewModel, config: config, usage: usage)
@@ -31,9 +46,13 @@ struct MenuBarView: View {
                         }
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 12)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .measurePanelHeight("content")
                 }
-                .frame(maxHeight: 400)
+                // .hidden still allows macOS to show a scroller for mouse/Always preferences.
+                .scrollIndicators(.never)
+                .frame(height: max(0, panelHeight - chromeHeight))
                 // 优化：当面板不可见时，禁用 ScrollView 交互和潜在更新
                 .allowsHitTesting(viewModel.isPopoverVisible)
             }
@@ -42,8 +61,20 @@ struct MenuBarView: View {
             
             // Footer
             footerView
+                .measurePanelHeight("footer")
         }
-        .frame(width: 380)
+        .frame(width: 380, height: panelHeight)
+        .background {
+            if colorScheme == .dark { Color(hex: "1C1D21") }
+        }
+        .onPreferenceChange(PanelHeightPreference.self) { heights in
+            guard heights != measuredHeights else { return }
+            measuredHeights = heights
+            if let header = heights["header"], let footer = heights["footer"], let content = heights["content"] {
+                onHeightChange(min(maximumHeight, ceil(header + footer + 2 + content)))
+            }
+        }
+        .onChange(of: maximumHeight) { _, _ in onHeightChange(panelHeight) }
         // 关键优化：给整个视图一个 ID，随可见性改变而重置，强制释放资源
         .id("MenuBarMainView-\(viewModel.isPopoverVisible)")
     }
@@ -143,5 +174,22 @@ struct MenuBarView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+}
+
+private struct PanelHeightPreference: PreferenceKey {
+    static let defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
+private extension View {
+    func measurePanelHeight(_ part: String) -> some View {
+        background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: PanelHeightPreference.self, value: [part: geometry.size.height])
+            }
+        }
     }
 }

@@ -14,11 +14,7 @@ final class TokenTrackerViewModel: ObservableObject {
     @Published var showSettings = false
     @Published var showAddProvider = false
     
-    /// Cached menu bar title to avoid expensive recalculations
-    private var cachedMenuBarTitle: String = "TT"
-    private var needsTitleUpdate = true
     private var lastRefreshAttempt = Date.distantPast
-    
     /// Polling interval in seconds
     @AppStorage("pollingInterval") var pollingInterval: TimeInterval = 300  // 5 minutes
     @AppStorage("launchAtLogin") var launchAtLogin: Bool = false
@@ -54,85 +50,48 @@ final class TokenTrackerViewModel: ObservableObject {
         enabledProviders.compactMap { usageData[$0.id]?.totalTokens }.reduce(0, +)
     }
     
+    var statusBarMetrics: [StatusBarMetric] {
+        statusBarProviders.prefix(4).map { config in
+            let usage = usageData[config.id]
+            if let snapshot = usage?.codexQuota {
+                let stale = snapshot.isStale()
+                func row(_ window: CodexQuotaWindow?, fallback: String) -> String {
+                    guard let window = window else { return "\(fallback) —" }
+                    let label = window.compactLabel(fallback: fallback)
+                    return "\(stale ? "~" : "")\(label) \(Int(window.remainingPercent.rounded()))%"
+                }
+                return StatusBarMetric(config: config,
+                                       top: row(snapshot.primary, fallback: "短"),
+                                       bottom: row(snapshot.secondary, fallback: "长"),
+                                       isDimmed: stale || usage?.errorMessage != nil)
+            }
+            guard let usage = usage else {
+                return StatusBarMetric(config: config, top: "—", bottom: "—", isDimmed: true)
+            }
+            if config.providerType == .miniMax,
+               usage.currency == "Percent" || (!usage.modelBreakdown.isEmpty && usage.modelBreakdown.allSatisfy { $0.totalQuota == 100 }) {
+                let remaining = usage.remainingBalance ?? usage.usagePercentage.map { (1 - $0) * 100 }
+                func row(_ label: String, _ value: Double?) -> String {
+                    "\(label) " + (value.map { String(format: "%.0f%%", $0) } ?? "—")
+                }
+                return StatusBarMetric(config: config, top: row("5h", remaining),
+                                       bottom: row("7d", usage.weeklyRemainingPercent),
+                                       isDimmed: usage.errorMessage != nil)
+            }
+            let value = menuBarPrimaryValue(for: usage)
+            let percentage = usage.usagePercentage.map { "\(Int(($0 * 100).rounded()))%" } ?? "—"
+            return StatusBarMetric(config: config, top: value.isEmpty ? "—" : value,
+                                   bottom: percentage,
+                                   isDimmed: usage.errorMessage != nil && value.isEmpty && usage.usagePercentage == nil)
+        }
+    }
+
+    /// Full provider names are retained for tooltips and VoiceOver.
     var menuBarTitle: String {
-        if !needsTitleUpdate {
-            return cachedMenuBarTitle
+        let rows = statusBarMetrics.map { metric in
+            "\(metric.config.displayName): \(metric.top) / \(metric.bottom)\(metric.isDimmed ? "（快照过期或数据不可用）" : "")"
         }
-        
-        let newTitle = calculateMenuBarTitle()
-        cachedMenuBarTitle = newTitle
-        needsTitleUpdate = false
-        return newTitle
-    }
-    
-    private func calculateMenuBarTitle() -> String {
-        if statusBarProviders.isEmpty {
-            return "TT"
-        }
-
-        struct MenuBlock {
-            let providerTop: String
-            let providerBottom: String
-            let topDetail: String
-            let bottomDetail: String
-            let providerWidth: Int
-            let detailWidth: Int
-        }
-
-        let allBlocks: [MenuBlock] = statusBarProviders.compactMap { config in
-            guard let usage = usageData[config.id] else { return nil }
-
-            let providerRows = menuBarProviderRows(for: menuBarProviderCode(for: config))
-            let primaryValue = menuBarPrimaryValue(for: usage)
-            let percentageValue = menuBarPercentage(for: usage)
-            let topDetail = primaryValue.isEmpty ? "--" : primaryValue
-            let bottomDetail = percentageValue.isEmpty ? "--" : percentageValue
-            return MenuBlock(
-                providerTop: providerRows.top,
-                providerBottom: providerRows.bottom,
-                topDetail: topDetail,
-                bottomDetail: bottomDetail,
-                providerWidth: max(providerRows.top.count, providerRows.bottom.count),
-                detailWidth: max(topDetail.count, bottomDetail.count)
-            )
-        }
-
-        // Limit to top 4 providers to keep the status bar at a reasonable length
-        let blocks = Array(allBlocks.prefix(4))
-
-        guard !blocks.isEmpty else { return "TT" }
-        let blockSeparator = "  "
-        let columnSeparator = " "
-        
-        let line1 = blocks.map { block in
-            pad(block.providerTop, to: block.providerWidth)
-                + columnSeparator
-                + pad(block.topDetail, to: block.detailWidth)
-        }.joined(separator: blockSeparator)
-        
-        let line2 = blocks.map { block in
-            pad(block.providerBottom, to: block.providerWidth)
-                + columnSeparator
-                + pad(block.bottomDetail, to: block.detailWidth)
-        }.joined(separator: blockSeparator)
-
-        return line1 + "\n" + line2
-    }
-
-    private func menuBarProviderCode(for config: ProviderConfig) -> String {
-        let normalized = config.displayName.filter { $0.isLetter || $0.isNumber }
-        if normalized.isEmpty { return "??" }
-        return String(normalized.prefix(2)).uppercased()
-    }
-
-    private func menuBarProviderRows(for code: String) -> (top: String, bottom: String) {
-        let chars = Array(code)
-        guard !chars.isEmpty else { return ("?", "?") }
-        if chars.count == 1 {
-            let text = String(chars[0])
-            return (text, text)
-        }
-        return (String(chars[0]), String(chars[1]))
+        return rows.isEmpty ? "TokenTracker" : rows.joined(separator: "\n")
     }
 
     private func menuBarPrimaryValue(for usage: UsageData) -> String {
@@ -142,18 +101,9 @@ final class TokenTrackerViewModel: ObservableObject {
         if let total = usage.totalQuota {
             return menuBarCompactValue(total, currency: usage.currency)
         }
-        if usage.cost > 0 {
-            return menuBarCompactValue(usage.cost, currency: usage.currency)
-        }
-        if usage.totalTokens > 0 {
-            return usage.totalTokens.formattedTokens.lowercased()
-        }
+        if usage.cost > 0 { return menuBarCompactValue(usage.cost, currency: usage.currency) }
+        if usage.totalTokens > 0 { return usage.totalTokens.formattedTokens.lowercased() }
         return ""
-    }
-
-    private func menuBarPercentage(for usage: UsageData) -> String {
-        guard let pct = usage.usagePercentage else { return "" }
-        return "\(Int((pct * 100).rounded()))%"
     }
 
     private func menuBarCompactValue(_ value: Double, currency: String) -> String {
@@ -191,11 +141,6 @@ final class TokenTrackerViewModel: ObservableObject {
         return text
     }
 
-    private func pad(_ text: String, to width: Int) -> String {
-        guard text.count < width else { return text }
-        return text + String(repeating: " ", count: width - text.count)
-    }
-
     static let shared = TokenTrackerViewModel()
     
     private init() {
@@ -217,7 +162,7 @@ final class TokenTrackerViewModel: ObservableObject {
             if UserDefaults.standard.object(forKey: "provider_\(id)_showInStatusBar") != nil {
                 allConfigs[i].showInStatusBar = UserDefaults.standard.bool(forKey: "provider_\(id)_showInStatusBar")
             }
-            allConfigs[i].apiKey = APIKeyStore.shared.read(for: id) ?? ""
+            allConfigs[i].apiKey = allConfigs[i].providerType == .codexLocal ? "" : (APIKeyStore.shared.read(for: id) ?? "")
         }
         
         // Load custom providers from config files
@@ -232,15 +177,16 @@ final class TokenTrackerViewModel: ObservableObject {
         }
         
         providers = allConfigs
-        needsTitleUpdate = true
     }
     
     func saveProvider(_ config: ProviderConfig) {
         // Save API key to local defaults storage
-        if !config.apiKey.isEmpty {
-            APIKeyStore.shared.save(config.apiKey, for: config.id)
-        } else {
-            APIKeyStore.shared.delete(for: config.id)
+        if config.providerType != .codexLocal {
+            if !config.apiKey.isEmpty {
+                APIKeyStore.shared.save(config.apiKey, for: config.id)
+            } else {
+                APIKeyStore.shared.delete(for: config.id)
+            }
         }
         
         // Save enabled state
@@ -252,7 +198,6 @@ final class TokenTrackerViewModel: ObservableObject {
         // Update in-memory list
         if let index = providers.firstIndex(where: { $0.id == config.id }) {
             providers[index] = config
-            needsTitleUpdate = true
         }
     }
     
@@ -263,7 +208,6 @@ final class TokenTrackerViewModel: ObservableObject {
             saved.isBuiltIn = false
             providers.append(saved)
             saveProvider(saved)
-            needsTitleUpdate = true
         } catch {
             print("Failed to save custom provider: \(error)")
         }
@@ -282,7 +226,6 @@ final class TokenTrackerViewModel: ObservableObject {
         guard let index = providers.firstIndex(where: { $0.id == config.id }) else { return }
         providers[index].isEnabled.toggle()
         UserDefaults.standard.set(providers[index].isEnabled, forKey: "provider_\(config.id)_enabled")
-        needsTitleUpdate = true
 
         if providers[index].isEnabled {
             Task { await fetchUsage(for: providers[index]) }
@@ -293,7 +236,6 @@ final class TokenTrackerViewModel: ObservableObject {
         guard let index = providers.firstIndex(where: { $0.id == config.id }) else { return }
         providers[index].showInStatusBar.toggle()
         UserDefaults.standard.set(providers[index].showInStatusBar, forKey: "provider_\(config.id)_showInStatusBar")
-        needsTitleUpdate = true
     }
 
     func setAllProvidersEnabled(_ enabled: Bool) {
@@ -303,7 +245,6 @@ final class TokenTrackerViewModel: ObservableObject {
                 providers[index].isEnabled = enabled
                 UserDefaults.standard.set(enabled, forKey: "provider_\(providers[index].id)_enabled")
                 didChange = true
-                needsTitleUpdate = true
             }
         }
 
@@ -342,7 +283,6 @@ final class TokenTrackerViewModel: ObservableObject {
         
         // Update published usageData once
         usageData = newUsageData
-        needsTitleUpdate = true
         lastRefreshTime = Date()
         isRefreshing = false
     }
@@ -364,7 +304,6 @@ final class TokenTrackerViewModel: ObservableObject {
     func fetchUsage(for config: ProviderConfig) async {
         let data = await fetchUsageInternal(for: config)
         usageData[config.id] = data
-        needsTitleUpdate = true
     }
     
     // MARK: - Polling

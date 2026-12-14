@@ -21,7 +21,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var statusItem: NSStatusItem!
     var popover: NSPopover!
     private var cancellables = Set<AnyCancellable>()
-    private var lastTitleString: String = "" // 缓存上次设置的标题内容
+    private var lastRenderKey: String = ""
+    private var freshnessTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 创建状态栏项
@@ -36,10 +37,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         
         // 设置弹窗
         popover = NSPopover()
-        popover.contentSize = NSSize(width: 380, height: 450)
+        popover.contentSize = NSSize(width: 380, height: 650)
         popover.behavior = .transient
         popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: MenuBarView(viewModel: TokenTrackerViewModel.shared))
+        popover.contentViewController = NSHostingController(rootView: MenuBarView(
+            viewModel: TokenTrackerViewModel.shared,
+            onHeightChange: { [weak self] height in self?.resizePopover(height: height) }))
         
         // 核心性能优化：通过 debounce (节流) 减少标题更新次数
         let viewModel = TokenTrackerViewModel.shared
@@ -50,6 +53,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         viewModel.onShowStatusBarChanged = { [weak self] show in
             self?.statusItem.isVisible = show
+        }
+
+        // Update age labels even with a long polling interval. This never fetches data.
+        freshnessTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.updateTitle() }
         }
 
         // 异步启动轮询，不阻塞应用展示
@@ -63,57 +71,52 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let viewModel = TokenTrackerViewModel.shared
         guard let button = statusItem.button else { return }
         let title = viewModel.menuBarTitle
+        let metrics = viewModel.statusBarMetrics
+        let renderKey = title + metrics.map { $0.config.providerType.rawValue + $0.config.iconName }.joined()
         
-        // 优化点：内容没变就不刷新，极大地降低系统 UI 服务负载
-        guard title != lastTitleString else { return }
-        lastTitleString = title
-        
-        if viewModel.enabledProviders.isEmpty || title == "TT" {
+        guard renderKey != lastRenderKey else { return }
+        lastRenderKey = renderKey
+        button.attributedTitle = NSAttributedString(string: "")
+        button.title = ""
+        button.imagePosition = .imageOnly
+        button.toolTip = title + "\nCodex、MiniMax 显示各周期剩余额度；~ 表示旧快照。其他平台百分比为已用。"
+        button.setAccessibilityLabel(title)
+
+        if let image = StatusBarRenderer.image(metrics: metrics) {
+            button.image = image
+            statusItem.length = image.size.width + 8
+        } else {
             button.image = NSImage(systemSymbolName: "chart.bar.fill", accessibilityDescription: "TokenTracker")
-            button.imagePosition = .imageLeading
-            button.attributedTitle = NSAttributedString(string: "")
             statusItem.length = 28
-            return
         }
-
-        button.image = nil
-        
-        let attributedTitle = NSMutableAttributedString(string: "")
-        let paragraphStyle = NSMutableParagraphStyle()
-        paragraphStyle.alignment = .left
-        paragraphStyle.lineSpacing = -1
-        paragraphStyle.minimumLineHeight = 11.0
-        paragraphStyle.maximumLineHeight = 11.0
-
-        let font = NSFont.monospacedSystemFont(ofSize: 11.0, weight: .semibold)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.labelColor,
-            .paragraphStyle: paragraphStyle,
-            .baselineOffset: -4
-        ]
-
-        let titleAttr = NSAttributedString(string: title, attributes: attributes)
-        attributedTitle.append(titleAttr)
-        button.attributedTitle = attributedTitle
-
-        // 计算宽度：增加缓存或简化测量
-        let measuredWidth = ceil(titleAttr.boundingRect(
-            with: NSSize(width: 400, height: 40),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        ).width)
-        
-        statusItem.length = min(max(measuredWidth + 6, 30), 400)
     }
-    
+
     @objc func togglePopover(_ sender: AnyObject?) {
         if popover.isShown {
             popover.performClose(sender)
         } else if let button = statusItem.button {
+            // Content can grow when details open, but cannot extend beyond the display.
+            let availableHeight = button.window?.screen?.visibleFrame.height ?? 948
+            let maximumHeight = max(180, min(900, availableHeight - 48))
+            if let host = popover.contentViewController as? NSHostingController<MenuBarView> {
+                host.rootView.maximumHeight = maximumHeight
+            }
+            popover.contentSize.height = min(popover.contentSize.height, maximumHeight)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
             // 点击才触发手动刷新，不再频繁在后台请求
             Task { await TokenTrackerViewModel.shared.refreshAll() }
+        }
+    }
+
+    private func resizePopover(height: CGFloat) {
+        // Defer AppKit resizing until SwiftUI has finished the measurement pass.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let maximum = (self.popover.contentViewController as? NSHostingController<MenuBarView>)?.rootView.maximumHeight ?? 900
+            let clamped = min(height, maximum)
+            guard abs(self.popover.contentSize.height - clamped) >= 1 else { return }
+            self.popover.contentSize = NSSize(width: 380, height: clamped)
         }
     }
 

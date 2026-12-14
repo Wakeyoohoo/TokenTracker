@@ -22,6 +22,7 @@ struct UsageData: Codable, Identifiable {
     var remainingBalance: Double? // Remaining balance
     var refreshExpiryTimestamp: TimeInterval? = nil  // Expiry unix timestamp (seconds)
     var weeklyRefreshExpiryTimestamp: TimeInterval? = nil  // Weekly reset expiry unix timestamp
+    var weeklyRemainingPercent: Double? = nil // Independent MiniMax weekly window; nil means unavailable
     
     /// Computed usage percentage (0.0 ~ 1.0)
     var usagePercentage: Double? {
@@ -46,6 +47,9 @@ struct UsageData: Codable, Identifiable {
     
     /// Raw unparsed JSON string response for debugging in the Settings UI
     var rawResponse: String?
+
+    /// Subscription quota observations; independent from API tokens and money.
+    var codexQuota: CodexQuotaSnapshot? = nil
     
     static func empty(providerId: String, providerName: String) -> UsageData {
         UsageData(
@@ -74,6 +78,39 @@ struct UsageData: Codable, Identifiable {
     }
 }
 
+struct CodexQuotaSnapshot: Codable {
+    var primary: CodexQuotaWindow?
+    var secondary: CodexQuotaWindow?
+    var observedAt: Date
+
+    func isStale(at now: Date = Date()) -> Bool {
+        now.timeIntervalSince(observedAt) > 15 * 60
+            || [primary, secondary].compactMap { $0?.resetsAt }.contains { $0 <= now }
+    }
+}
+
+struct CodexQuotaWindow: Codable {
+    var usedPercent: Double
+    var windowMinutes: Int?
+    var resetsAt: Date?
+
+    var remainingPercent: Double { max(0, 100 - usedPercent) }
+
+    func label(fallback: String) -> String {
+        guard let minutes = windowMinutes, minutes > 0 else { return fallback }
+        if minutes % 1440 == 0 { return "\(minutes / 1440)天" }
+        if minutes % 60 == 0 { return "\(minutes / 60)小时" }
+        return "\(minutes)分钟"
+    }
+
+    func compactLabel(fallback: String) -> String {
+        guard let minutes = windowMinutes, minutes > 0 else { return fallback }
+        if minutes % 1440 == 0 { return "\(minutes / 1440)d" }
+        if minutes % 60 == 0 { return "\(minutes / 60)h" }
+        return "\(minutes)m"
+    }
+}
+
 struct ModelUsage: Codable, Identifiable {
     var id: String { modelName }
     
@@ -86,4 +123,5 @@ struct ModelUsage: Codable, Identifiable {
     var remainingQuota: Double? // Remaining quota for providers that expose model-level remains
     var refreshExpiryTimestamp: TimeInterval? = nil // Model-level expiry unix timestamp (seconds)
     var weeklyRefreshExpiryTimestamp: TimeInterval? = nil // Model-level weekly reset unix timestamp
+    var weeklyRemainingPercent: Double? = nil
 }

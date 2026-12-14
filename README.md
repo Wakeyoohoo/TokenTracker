@@ -10,6 +10,8 @@ TokenTracker 是一款 macOS 菜单栏应用，用于聚合查询和展示各 AI
 
 ## 功能特性
 
+- **Codex 本地快照** - 被动读取本机 Codex 额度日志，无 Key/Cookie、无账号请求；展示短周期与长周期剩余及快照时间
+- **品牌图标** - 菜单栏采用单色品牌图标与两行指标，卡片和设置列表同步展示
 - **菜单栏常驻** - 点击顶部菜单栏图标快速查看各平台消耗情况
 - **多平台支持** - 支持 OpenAI、DeepSeek、MiniMax 等主流模型提供商（Anthropic/Gemini 需手动输入）
 - **本地存储** - API Key 存储在本地配置中
@@ -20,7 +22,8 @@ TokenTracker 是一款 macOS 菜单栏应用，用于聚合查询和展示各 AI
 
 | Provider | 支持状态 |
 |----------|---------|
-| OpenAI | ✅ |
+| Codex 订阅额度 | ✅ 本地只读快照，非实时账号查询 |
+| OpenAI API 用量 | ✅ |
 | DeepSeek | ✅ |
 | MiniMax | ✅ |
 | 自定义 API | ✅ |
@@ -52,6 +55,10 @@ open TokenTracker.xcodeproj
 3. 启用需要的平台并填入 API Key
 4. 点击"测试连接"验证配置
 
+Codex 无需 API Key：在设置中启用 **Codex（本地快照）**，正常使用 Codex 后点击“读取本地快照”。超过 15 分钟或已跨重置时间的数据会显示旧快照，菜单栏以 `~` 标记。快照未验证当前账号/工作区，不能当作实时额度或 API 余额。
+
+工程审查与访问边界已在本地评估，相关细节不随仓库发布。
+
 ## 许可证
 
-MIT License - 详见 [LICENSE](LICENSE) 文件
+MIT License - 详见 [LICENSE](LICENSE) 文件。品牌 SVG 来源于 CodexBar，许可见 [CodexBar-LICENSE.txt](docs/CodexBar-LICENSE.txt)。

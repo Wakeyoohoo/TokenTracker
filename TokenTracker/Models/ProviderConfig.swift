@@ -31,6 +31,7 @@ struct ProviderConfig: Codable, Identifiable, Equatable {
 }
 
 enum ProviderType: String, Codable, CaseIterable {
+    case codexLocal = "codex-local" // Passive, credential-free local quota snapshots
     case openAI = "openai"
     case anthropic = "anthropic"
     case deepSeek = "deepseek"
@@ -42,6 +43,7 @@ enum ProviderType: String, Codable, CaseIterable {
 
     var defaultDisplayName: String {
         switch self {
+        case .codexLocal: return "Codex（本地快照）"
         case .openAI: return "OpenAI"
         case .anthropic: return "Anthropic"
         case .deepSeek: return "DeepSeek"
@@ -55,6 +57,7 @@ enum ProviderType: String, Codable, CaseIterable {
 
     var defaultIconName: String {
         switch self {
+        case .codexLocal: return "terminal"
         case .openAI: return "brain.head.profile"
         case .anthropic: return "sparkle"
         case .deepSeek: return "magnifyingglass.circle"
@@ -68,6 +71,7 @@ enum ProviderType: String, Codable, CaseIterable {
     
     var defaultColorHex: String {
         switch self {
+        case .codexLocal: return "#10A37F"
         case .openAI: return "#10A37F"
         case .anthropic: return "#D4A574"
         case .deepSeek: return "#4D6BFE"
@@ -81,7 +85,7 @@ enum ProviderType: String, Codable, CaseIterable {
     
     var supportsAutoFetch: Bool {
         switch self {
-        case .openAI, .deepSeek, .miniMax, .custom, .anthropic, .claudeWeb, .claudeCLI, .gemini:
+        case .codexLocal, .openAI, .deepSeek, .miniMax, .custom, .anthropic, .claudeWeb, .claudeCLI, .gemini:
             return true
         }
     }
