@@ -40,6 +40,16 @@ final class ConfigFileManager {
                 var config = try JSONDecoder().decode(ProviderConfig.self, from: data)
                 config.isBuiltIn = false
                 config.providerType = .custom
+                // Older files embedded the key; move it to the Keychain and scrub the file.
+                if !config.apiKey.isEmpty {
+                    let stored = SecretStore.shared.read(for: config.id)
+                    let migrated = stored != nil
+                        || ((try? SecretStore.shared.save(config.apiKey, for: config.id)) != nil)
+                    if migrated {
+                        config.apiKey = ""
+                        try? saveCustomProvider(config)
+                    }
+                }
                 configs.append(config)
             } catch {
                 print("Failed to load provider config from \(file.lastPathComponent): \(error)")
@@ -58,7 +68,10 @@ final class ConfigFileManager {
         
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(config)
+        // Provider JSON is plaintext; the API key belongs to the Keychain only.
+        var sanitized = config
+        sanitized.apiKey = ""
+        let data = try encoder.encode(sanitized)
         try data.write(to: fileURL)
     }
     

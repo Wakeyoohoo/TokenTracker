@@ -1,0 +1,160 @@
+import Foundation
+import Security
+import os
+
+/// Keychain failure with a readable reason. Never carries the secret value.
+struct SecretStoreError: LocalizedError {
+    let operation: String
+    let status: OSStatus
+
+    var errorDescription: String? {
+        let detail = SecCopyErrorMessageString(status, nil) as String? ?? "未知错误"
+        return "Keychain \(operation)失败（OSStatus \(status)）：\(detail)"
+    }
+}
+
+/// Keychain access seam so tests can exercise failure paths without touching the login keychain.
+protocol SecretBackend {
+    func read(account: String) throws -> String?
+    func write(_ value: String, account: String) throws
+    func delete(account: String) throws
+}
+
+struct KeychainBackend: SecretBackend {
+    let service: String
+
+    init(service: String = "com.tokentracker.keys") {
+        self.service = service
+    }
+
+    private func baseQuery(account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+    }
+
+    func read(account: String) throws -> String? {
+        var query = baseQuery(account: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        switch status {
+        case errSecSuccess:
+            guard let data = item as? Data, let value = String(data: data, encoding: .utf8) else {
+                throw SecretStoreError(operation: "读取", status: errSecDecode)
+            }
+            return value
+        case errSecItemNotFound:
+            return nil
+        default:
+            throw SecretStoreError(operation: "读取", status: status)
+        }
+    }
+
+    func write(_ value: String, account: String) throws {
+        guard let data = value.data(using: .utf8) else {
+            throw SecretStoreError(operation: "写入", status: errSecParam)
+        }
+        var attributes = baseQuery(account: account)
+        attributes[kSecValueData as String] = data
+        var status = SecItemAdd(attributes as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            status = SecItemUpdate(baseQuery(account: account) as CFDictionary,
+                                   [kSecValueData as String: data] as CFDictionary)
+        }
+        guard status == errSecSuccess else {
+            throw SecretStoreError(operation: "写入", status: status)
+        }
+    }
+
+    func delete(account: String) throws {
+        let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw SecretStoreError(operation: "删除", status: status)
+        }
+    }
+}
+
+/// All API keys live in the Keychain. Old plaintext UserDefaults keys (`apikey_<provider>`)
+/// are only read as a migration fallback and are removed as soon as a Keychain write succeeds.
+final class SecretStore {
+    static let shared = SecretStore()
+
+    static let legacyPrefix = "apikey_"
+
+    private let backend: SecretBackend
+    private let defaults: UserDefaults
+    private let logger = Logger(subsystem: "com.tokentracker", category: "SecretStore")
+
+    init(backend: SecretBackend = KeychainBackend(), defaults: UserDefaults = .standard) {
+        self.backend = backend
+        self.defaults = defaults
+    }
+
+    func read(for key: String) -> String? {
+        let account = Self.legacyPrefix + key
+        do {
+            if let value = try backend.read(account: account) {
+                // Keychain is authoritative; drop any leftover plaintext copy.
+                defaults.removeObject(forKey: account)
+                return value
+            }
+        } catch {
+            logger.error("读取 Keychain 失败，检查旧存储：\(error.localizedDescription, privacy: .public)")
+        }
+
+        guard let legacy = defaults.string(forKey: account) else { return nil }
+        do {
+            try backend.write(legacy, account: account)
+            defaults.removeObject(forKey: account)
+        } catch {
+            logger.error("旧密钥迁移失败，保留旧存储：\(error.localizedDescription, privacy: .public)")
+        }
+        return legacy
+    }
+
+    func save(_ value: String, for key: String) throws {
+        let account = Self.legacyPrefix + key
+        try backend.write(value, account: account)
+        defaults.removeObject(forKey: account)
+    }
+
+    func delete(for key: String) throws {
+        let account = Self.legacyPrefix + key
+        // Always clear the plaintext copy, even when the Keychain delete fails.
+        defaults.removeObject(forKey: account)
+        try backend.delete(account: account)
+    }
+
+    /// Migrates every legacy `apikey_*` UserDefaults entry into the Keychain.
+    /// Returns the account names that failed; their old values stay untouched.
+    @discardableResult
+    func migrateLegacyDefaults() -> [String] {
+        let accounts = defaults.dictionaryRepresentation().keys.filter {
+            $0.hasPrefix(Self.legacyPrefix)
+        }
+        var failures: [String] = []
+
+        for account in accounts {
+            guard let secret = defaults.string(forKey: account), !secret.isEmpty else {
+                defaults.removeObject(forKey: account)
+                continue
+            }
+            do {
+                if try backend.read(account: account) == nil {
+                    try backend.write(secret, account: account)
+                }
+                defaults.removeObject(forKey: account)
+                logger.info("已迁移旧密钥：\(account, privacy: .public)")
+            } catch {
+                failures.append(account)
+                logger.error("迁移旧密钥失败：\(account, privacy: .public)，\(error.localizedDescription, privacy: .public)")
+            }
+        }
+
+        return failures
+    }
+}

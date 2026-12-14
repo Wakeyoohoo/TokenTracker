@@ -33,7 +33,24 @@ struct SettingsView: View {
             .padding()
             
             Divider()
-            
+
+            if let warning = viewModel.storageWarning {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                    Text(warning)
+                        .font(.caption)
+                    Spacer()
+                    Button("关闭") { viewModel.storageWarning = nil }
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.12))
+                Divider()
+            }
+
             if selectedTab == 0 {
                 providersTab
             } else {
