@@ -9,6 +9,7 @@ final class ProviderRegistry {
     private init() {
         // Register built-in providers
         register(OpenAIProvider())
+        register(CodexLocalProvider())
         register(DeepSeekProvider())
         register(MiniMaxProvider())
         register(AnthropicProvider())
@@ -39,6 +40,18 @@ final class ProviderRegistry {
     
     /// Built-in provider configurations (defaults)
     static let builtInConfigs: [ProviderConfig] = [
+        ProviderConfig(
+            id: "codex-local",
+            displayName: "Codex（本地快照）",
+            iconName: "terminal",
+            brandColorHex: "#10A37F",
+            isEnabled: false,
+            showInStatusBar: true,
+            apiKey: "",
+            providerType: .codexLocal,
+            endpointConfig: nil,
+            isBuiltIn: true
+        ),
         ProviderConfig(
             id: "openai",
             displayName: "OpenAI",

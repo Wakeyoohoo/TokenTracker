@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// MiniMax usage provider - queries balance/remaining
 struct MiniMaxProvider: UsageProvider {
@@ -30,106 +31,77 @@ struct MiniMaxProvider: UsageProvider {
         return try parseResponse(data: data, rawString: rawString, config: config)
     }
     
-    private func parseResponse(data: Data, rawString: String, config: ProviderConfig) throws -> UsageData {
+    func parseResponse(data: Data, rawString: String, config: ProviderConfig, now: Date = Date()) throws -> UsageData {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ProviderError.parseError("Invalid JSON")
         }
 
-        var breakdowns: [ModelUsage] = []
-        var totalBalance: Double = 0
-        var totalRemaining: Double = 0
-        var refreshExpiryTimestamp: TimeInterval? = nil
-        var weeklyRefreshExpiryTimestamp: TimeInterval? = nil
-
-        // Handle the model_remains array structure
+        if let status = extractDouble(from: json, keyPath: "base_resp.status_code"), status != 0 {
+            throw ProviderError.parseError("MiniMax 未返回有效额度（状态码 \(String(format: "%.0f", status))）")
+        }
+        let nowTimestamp = now.timeIntervalSince1970
         if let modelRemains = json["model_remains"] as? [[String: Any]] {
-            var modelRefreshTimestamps: [TimeInterval] = []
-            var hasAssignedTotal = false
-            let nowTimestamp = Date().timeIntervalSince1970
-
-            for model in modelRemains {
-                let modelName = model["model_name"] as? String ?? "Unknown"
-
-                // current_interval_remaining_percent = 剩余百分比（分子 0-100），分母隐含 100
-                let remainingPercent = model["current_interval_remaining_percent"] as? Double
-                    ?? Double(model["current_interval_remaining_percent"] as? Int ?? 0)
-                let total: Double = 100
-                let remaining = remainingPercent
-                let used = total - remaining
-
-                // Parse reset timestamp from end_time (milliseconds)
-                if let endTime = model["end_time"] as? Double {
-                    modelRefreshTimestamps.append(endTime / 1000)
-                }
-
-                // Parse weekly reset time: weekly_remains_time is a duration in milliseconds
-                var weeklyResetTimestamp: TimeInterval? = nil
-                if let weeklyRemainsMs = model["weekly_remains_time"] as? Double {
-                    weeklyResetTimestamp = nowTimestamp + (weeklyRemainsMs / 1000)
-                    // Take the first one's weekly reset timestamp
-                    if weeklyRefreshExpiryTimestamp == nil {
-                        weeklyRefreshExpiryTimestamp = weeklyResetTimestamp
-                    }
-                }
-
-                // Totals: all models share the same quota pool, only take the first one's values
-                if !hasAssignedTotal && total > 0 {
-                    totalBalance = total
-                    totalRemaining = remaining
-                    hasAssignedTotal = true
-                }
-
-                breakdowns.append(ModelUsage(
-                    modelName: modelName,
-                    inputTokens: 0,
-                    outputTokens: 0,
-                    cost: used,
-                    totalQuota: total,
-                    remainingQuota: remaining,
-                    refreshExpiryTimestamp: (model["end_time"] as? Double).map { $0 / 1000 },
-                    weeklyRefreshExpiryTimestamp: weeklyResetTimestamp
-                ))
+            let breakdowns = modelRemains.map { model in
+                let remaining = remainingPercent(model["current_interval_remaining_percent"])
+                let weekly = remainingPercent(model["current_weekly_remaining_percent"])
+                return ModelUsage(
+                    modelName: model["model_name"] as? String ?? "Unknown",
+                    inputTokens: 0, outputTokens: 0, cost: remaining.map { 100 - $0 } ?? 0,
+                    totalQuota: 100, remainingQuota: remaining,
+                    refreshExpiryTimestamp: resetTimestamp(model, end: "end_time", duration: "remains_time", now: nowTimestamp),
+                    weeklyRefreshExpiryTimestamp: resetTimestamp(model, end: "weekly_end_time", duration: "weekly_remains_time", now: nowTimestamp),
+                    weeklyRemainingPercent: weekly)
             }
-
-            // Use the nearest reset time
-            if let nearestReset = modelRefreshTimestamps.min(), nearestReset > Date().timeIntervalSince1970 {
-                refreshExpiryTimestamp = nearestReset
-            }
-        } else {
-            // Fallback for their other possible API structures
-            totalBalance = extractDouble(from: json, keyPath: "data.total_balance")
-                ?? extractDouble(from: json, keyPath: "total_balance")
-                ?? 0
-
-            let remaining = extractDouble(from: json, keyPath: "data.available_balance")
-                ?? extractDouble(from: json, keyPath: "available_balance")
-                ?? extractDouble(from: json, keyPath: "data.remaining")
-                ?? totalBalance
-
-            totalRemaining = remaining
+            // Keep both windows and their reset times tied to the same model group.
+            let representative = breakdowns.first { $0.modelName.lowercased() == "general" } ?? breakdowns.first
+            let remaining = representative?.remainingQuota
+            return UsageData(
+                providerId: config.id, providerName: config.displayName,
+                inputTokens: 0, outputTokens: 0, cost: remaining.map { 100 - $0 } ?? 0,
+                currency: "Percent", totalQuota: remaining == nil ? nil : 100,
+                usedAmount: remaining.map { 100 - $0 }, remainingBalance: remaining,
+                refreshExpiryTimestamp: representative?.refreshExpiryTimestamp,
+                weeklyRefreshExpiryTimestamp: representative?.weeklyRefreshExpiryTimestamp,
+                weeklyRemainingPercent: representative?.weeklyRemainingPercent,
+                modelBreakdown: breakdowns, fetchedAt: now, errorMessage: nil, rawResponse: rawString)
         }
 
-        let totalUsed = totalBalance - totalRemaining
-
+        // Preserve the existing balance-response fallback, without assigning time windows.
+        let total = extractDouble(from: json, keyPath: "data.total_balance")
+            ?? extractDouble(from: json, keyPath: "total_balance") ?? 0
+        let remaining = extractDouble(from: json, keyPath: "data.available_balance")
+            ?? extractDouble(from: json, keyPath: "available_balance")
+            ?? extractDouble(from: json, keyPath: "data.remaining") ?? total
+        let used = total - remaining
         return UsageData(
-            providerId: config.id,
-            providerName: config.displayName,
-            inputTokens: 0,
-            outputTokens: 0,
-            cost: totalUsed,
-            currency: "单位",
-            totalQuota: totalBalance > 0 ? totalBalance : nil,
-            usedAmount: totalUsed > 0 ? totalUsed : nil,
-            remainingBalance: totalRemaining > 0 ? totalRemaining : nil,
-            refreshExpiryTimestamp: refreshExpiryTimestamp,
-            weeklyRefreshExpiryTimestamp: weeklyRefreshExpiryTimestamp,
-            modelBreakdown: breakdowns.sorted { $0.cost > $1.cost },
-            fetchedAt: Date(),
-            errorMessage: nil,
-            rawResponse: rawString
-        )
+            providerId: config.id, providerName: config.displayName,
+            inputTokens: 0, outputTokens: 0, cost: used, currency: "单位",
+            totalQuota: total > 0 ? total : nil, usedAmount: used > 0 ? used : nil,
+            remainingBalance: remaining, modelBreakdown: [], fetchedAt: now,
+            errorMessage: nil, rawResponse: rawString)
     }
-    
+
+    private func remainingPercent(_ value: Any?) -> Double? {
+        guard let value, !(value is NSNull) else { return nil }
+        if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+        let number = (value as? NSNumber)?.doubleValue ?? (value as? String).flatMap(Double.init)
+        guard let number, number.isFinite, (0...100).contains(number) else { return nil }
+        return number
+    }
+
+    private func resetTimestamp(_ model: [String: Any], end: String, duration: String, now: TimeInterval) -> TimeInterval? {
+        // MiniMax reports Unix timestamps and countdowns in milliseconds.
+        if let milliseconds = extractDouble(from: model, keyPath: end), milliseconds.isFinite, milliseconds > 0,
+           milliseconds / 1000 < 253_402_300_800 {
+            return milliseconds / 1000
+        }
+        if let milliseconds = extractDouble(from: model, keyPath: duration), milliseconds.isFinite, milliseconds >= 0,
+           milliseconds / 1000 < 253_402_300_800 - now {
+            return now + milliseconds / 1000
+        }
+        return nil
+    }
+
     /// Extract a Double from nested JSON using dot-separated key path
     private func extractDouble(from json: [String: Any], keyPath: String) -> Double? {
         let keys = keyPath.split(separator: ".").map(String.init)
@@ -150,38 +122,4 @@ struct MiniMaxProvider: UsageProvider {
         return nil
     }
 
-    private func extractDurationSeconds(_ value: Any?) -> TimeInterval? {
-        guard let value else { return nil }
-
-        let raw: Double
-        if let doubleValue = value as? Double {
-            raw = doubleValue
-        } else if let intValue = value as? Int {
-            raw = Double(intValue)
-        } else if let stringValue = value as? String, let doubleValue = Double(stringValue) {
-            raw = doubleValue
-        } else {
-            return nil
-        }
-
-        guard raw > 0 else { return nil }
-
-        // MiniMax remains_time is a duration. Some responses may use ms; normalize to seconds.
-        var seconds = raw
-        let expectedMaxSeconds: TimeInterval = 5 * 3600
-        if seconds > expectedMaxSeconds {
-            seconds /= 1000
-        }
-        if seconds > expectedMaxSeconds {
-            seconds /= 1000
-        }
-
-        guard seconds > 0 else { return nil }
-        return seconds
-    }
-
-    private func makeExpiryTimestamp(fromRemains value: Any?, now: TimeInterval) -> TimeInterval? {
-        guard let remainsSeconds = extractDurationSeconds(value) else { return nil }
-        return now + remainsSeconds
-    }
 }
