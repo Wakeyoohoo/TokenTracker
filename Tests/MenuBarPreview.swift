@@ -1,0 +1,171 @@
+import AppKit
+import SwiftUI
+
+// The preview uses fixtures only. It cannot load provider configuration or start polling.
+final class TokenTrackerViewModel: ObservableObject {
+    @Published var isPopoverVisible = false
+    @Published var providers: [ProviderConfig] = []
+    @Published var usageData: [String: UsageData] = [:]
+    var enabledProviders: [ProviderConfig] { providers.filter { $0.isEnabled } }
+    var isRefreshing = false
+    var lastRefreshTime: Date? = nil
+    func refreshAll() async {}
+}
+
+@main
+struct MenuBarPreview {
+    @MainActor static func main() throws {
+        if CommandLine.arguments.contains("--always-scrollbars") {
+            // Process-local preference only; never change the user's system settings.
+            UserDefaults.standard.setVolatileDomain(["AppleShowScrollBars": "Always"], forName: UserDefaults.argumentDomain)
+        }
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        func config(_ type: ProviderType, name: String) -> ProviderConfig {
+            ProviderConfig(id: type.rawValue, displayName: name, iconName: type.defaultIconName,
+                           brandColorHex: type.defaultColorHex, isEnabled: true,
+                           showInStatusBar: true, apiKey: "", providerType: type, isBuiltIn: true)
+        }
+        let codex = config(.codexLocal, name: "Codex（本地快照）")
+        let deepseek = config(.deepSeek, name: "DeepSeek")
+        let minimax = config(.miniMax, name: "MiniMax")
+        let metrics = [StatusBarMetric(config: codex, top: "5h 70%", bottom: "7d 20%", isDimmed: false),
+                       StatusBarMetric(config: deepseek, top: "¥5.9", bottom: "0%", isDimmed: false),
+                       StatusBarMetric(config: minimax, top: "5h 99%", bottom: "7d 75%", isDimmed: false)]
+        for brand in ["codex", "deepseek", "minimax", "claude", "gemini"] {
+            precondition(NSImage(named: "Brand-" + brand) != nil, "Missing compiled brand asset: " + brand)
+        }
+        let image = StatusBarRenderer.image(metrics: metrics)!
+        precondition(image.size.height == 22 && image.size.width < 400 && image.isTemplate)
+        let now = Date()
+        var usage = UsageData.empty(providerId: codex.id, providerName: codex.displayName)
+        usage.codexQuota = CodexQuotaSnapshot(
+            primary: CodexQuotaWindow(usedPercent: 30, windowMinutes: 300, resetsAt: now.addingTimeInterval(7200)),
+            secondary: CodexQuotaWindow(usedPercent: 80, windowMinutes: 10080, resetsAt: now.addingTimeInterval(172800)),
+            observedAt: now)
+        var deepseekUsage = UsageData.empty(providerId: deepseek.id, providerName: deepseek.displayName)
+        deepseekUsage.currency = "CNY"
+        deepseekUsage.remainingBalance = 5.9
+        deepseekUsage.totalQuota = 5.9
+        deepseekUsage.usedAmount = 0
+        var minimaxUsage = UsageData.empty(providerId: minimax.id, providerName: minimax.displayName)
+        minimaxUsage.currency = "Percent"
+        minimaxUsage.totalQuota = 100
+        minimaxUsage.usedAmount = 1
+        minimaxUsage.remainingBalance = 99
+        minimaxUsage.weeklyRemainingPercent = 75
+        minimaxUsage.refreshExpiryTimestamp = now.addingTimeInterval(10800).timeIntervalSince1970
+        minimaxUsage.weeklyRefreshExpiryTimestamp = now.addingTimeInterval(259200).timeIntervalSince1970
+        minimaxUsage.modelBreakdown = [
+            ModelUsage(modelName: "MiniMax-M2.5", inputTokens: 0, outputTokens: 0, cost: 1,
+                       totalQuota: 100, remainingQuota: 99, weeklyRemainingPercent: 75),
+            ModelUsage(modelName: "MiniMax-M2", inputTokens: 0, outputTokens: 0, cost: 1,
+                       totalQuota: 100, remainingQuota: 99, weeklyRemainingPercent: 75)
+        ]
+        let content = VStack(alignment: .leading, spacing: 16) {
+            Text("统一卡片与菜单栏预览").font(.headline)
+            Text("示例数据").font(.caption).foregroundStyle(.secondary)
+            Image(nsImage: image).renderingMode(.template).foregroundStyle(.black)
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(Color(red: 0.91, green: 0.93, blue: 0.96)).clipShape(RoundedRectangle(cornerRadius: 8))
+            Image(nsImage: image).renderingMode(.template).foregroundStyle(.white)
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(Color(red: 0.12, green: 0.14, blue: 0.18)).clipShape(RoundedRectangle(cornerRadius: 8))
+            ProviderCardView(viewModel: TokenTrackerViewModel(), config: codex, usage: usage)
+            ProviderCardView(viewModel: TokenTrackerViewModel(), config: deepseek, usage: deepseekUsage)
+            ProviderCardView(viewModel: TokenTrackerViewModel(), config: minimax, usage: minimaxUsage)
+            HStack(spacing: 20) {
+                ForEach([codex, deepseek, minimax, config(.anthropic, name: "Claude"), config(.gemini, name: "Gemini")]) { provider in
+                    VStack(spacing: 5) {
+                        ProviderIconView(config: provider, size: 22)
+                        Text(provider.providerType == .codexLocal ? "Codex" : provider.displayName).font(.caption2)
+                    }
+                }
+            }
+        }
+        .padding(20).frame(width: 396).background(Color(nsColor: .windowBackgroundColor))
+        let hosting = NSHostingView(rootView: content)
+        hosting.appearance = NSAppearance(named: .aqua)
+        let size = hosting.fittingSize
+        hosting.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: hosting.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        guard let bitmap = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { fatalError("Cannot render preview") }
+        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+        let path = CommandLine.arguments[1]
+        try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
+        print("Brand asset and renderer checks passed; wrote fixture preview (\(Int(size.width))×\(Int(size.height)))")
+
+        // Render the same fixtures in dark mode for contrast review.
+        let darkHosting = NSHostingView(rootView: content.environment(\.colorScheme, .dark))
+        darkHosting.frame = hosting.frame
+        window.contentView = darkHosting
+        darkHosting.appearance = NSAppearance(named: .darkAqua)
+        darkHosting.layoutSubtreeIfNeeded()
+        if let darkBitmap = darkHosting.bitmapImageRepForCachingDisplay(in: darkHosting.bounds) {
+            darkHosting.cacheDisplay(in: darkHosting.bounds, to: darkBitmap)
+            let darkPath = (path as NSString).deletingPathExtension + "-dark.png"
+            try darkBitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: darkPath))
+        }
+
+        // Exercise the real menu's measured height using account-free fixture updates.
+        let model = TokenTrackerViewModel()
+        model.providers = [codex, deepseek, minimax]
+        model.usageData = [codex.id: usage, deepseek.id: deepseekUsage, minimax.id: minimaxUsage]
+        model.isPopoverVisible = true
+        var heights: [CGFloat] = []
+        var panelWindow: NSWindow?
+        let panel = NSHostingView(rootView: MenuBarView(viewModel: model, maximumHeight: 900) { height in
+            heights.append(height)
+            panelWindow?.setContentSize(NSSize(width: 380, height: height))
+        })
+        panelWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 650),
+                               styleMask: .borderless, backing: .buffered, defer: false)
+        panelWindow!.contentView = panel
+        func settle() {
+            for _ in 0..<12 {
+                panel.layoutSubtreeIfNeeded()
+                panel.displayIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.025))
+            }
+        }
+        settle()
+        let compactHeight = heights.last ?? 0
+        precondition(compactHeight > 0 && compactHeight < 900, "Menu must fit compact content: \(heights)")
+        var tall = minimaxUsage
+        tall.errorMessage = Array(repeating: "示例长内容，用于验证自动增高和高度上限。", count: 35).joined(separator: "\n")
+        model.usageData[minimax.id] = tall
+        settle()
+        precondition(heights.last == 900, "Tall content must stop at 900pt: \(heights)")
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap { scrollViews(in: $0) }
+        }
+        let nativeScrollViews = scrollViews(in: panel)
+        precondition(!nativeScrollViews.isEmpty, "The fixture must exercise a native scrolling view")
+        for scroll in nativeScrollViews {
+            print("Native scroll state: style=\(scroll.scrollerStyle.rawValue), vertical=\(scroll.hasVerticalScroller), horizontal=\(scroll.hasHorizontalScroller), verticalHidden=\(String(describing: scroll.verticalScroller?.isHidden)), viewportWidth=\(scroll.contentView.bounds.width)")
+            precondition(!scroll.hasVerticalScroller && !scroll.hasHorizontalScroller,
+                         "Scroll indicators must stay absent even with the Always preference")
+            precondition(scroll.contentView.bounds.width == 380,
+                         "An invisible scroller must not reserve layout width")
+            let oldY = scroll.contentView.bounds.minY
+            let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                wheel1: -150, wheel2: 0, wheel3: 0)!
+            scroll.scrollWheel(with: NSEvent(cgEvent: wheel)!)
+            settle()
+            precondition(scroll.contentView.bounds.minY > oldY,
+                         "Wheel scrolling must still work with indicators disabled")
+            print("Native wheel check passed: scroll offset \(oldY) → \(scroll.contentView.bounds.minY)")
+        }
+        panel.rootView.maximumHeight = 620
+        settle()
+        precondition(heights.last == 620, "Smaller display cap must apply: \(heights)")
+        model.usageData[minimax.id] = minimaxUsage
+        panel.rootView.maximumHeight = 900
+        settle()
+        precondition(abs((heights.last ?? 0) - compactHeight) <= 1, "Collapsing content must restore height: \(heights)")
+        precondition(panel.frame.width == 380, "Scrolling must preserve panel width")
+        print("Adaptive menu checks passed: content growth, 900pt limit, smaller display limit, collapse, fixed 380pt width")
+    }
+}
