@@ -43,7 +43,7 @@ enum ProviderType: String, Codable, CaseIterable {
 
     var defaultDisplayName: String {
         switch self {
-        case .codexLocal: return "Codex（本地快照）"
+        case .codexLocal: return "Codex"
         case .openAI: return "OpenAI"
         case .anthropic: return "Anthropic"
         case .deepSeek: return "DeepSeek"

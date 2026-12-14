@@ -53,7 +53,10 @@ struct ProviderCardView: View {
                 codexRow(usage.codexQuota?.primary, fallback: "短周期", now: now)
                 codexRow(usage.codexQuota?.secondary, fallback: "长周期", now: now)
                 if usage.codexQuota?.isStale(at: now) == true {
-                    Label("旧快照，仅供参考；正常使用 Codex 后刷新。", systemImage: "clock.badge.exclamationmark")
+                    Label(codexSnapshotIsOnline
+                          ? "在线数据已超过 15 分钟，刷新可更新。"
+                          : "旧快照，仅供参考；正常使用 Codex 后刷新。",
+                          systemImage: "clock.badge.exclamationmark")
                         .font(.caption2).foregroundStyle(.orange)
                 }
             } else {
@@ -81,7 +84,9 @@ struct ProviderCardView: View {
             }
 
             HStack {
-                Text(config.providerType == .codexLocal ? "快照记录" : "更新")
+                Text(config.providerType == .codexLocal
+                     ? (codexSnapshotIsOnline ? "在线更新" : "快照记录")
+                     : "更新")
                 Spacer()
                 Text(config.providerType == .codexLocal && usage.codexQuota == nil ? "—"
                      : observationTime.formatted(date: .abbreviated, time: .shortened))
@@ -90,9 +95,11 @@ struct ProviderCardView: View {
             .font(.caption2).foregroundStyle(secondaryText)
 
             if config.providerType == .codexLocal {
-                Text("本机快照，未核验当前账号或工作区")
+                Text(codexSnapshotIsOnline ? "在线额度，来自本机 Codex 登录账号" : "本机快照，未核验当前账号或工作区")
                     .font(.caption2).foregroundStyle(secondaryText)
-                    .help("只读本机日志，不主动查询账号。快照可能过期，不代表 API 余额或 Token 消耗。")
+                    .help(codexSnapshotIsOnline
+                          ? "使用本机 Codex 登录凭据在线查询；不写回凭据，不记录 token。"
+                          : "只读本机日志，不主动查询账号。快照可能过期，不代表 API 余额或 Token 消耗。")
             }
         }
     }
@@ -231,9 +238,13 @@ struct ProviderCardView: View {
 
     private var observationTime: Date { usage.codexQuota?.observedAt ?? usage.fetchedAt }
 
+    private var codexSnapshotIsOnline: Bool {
+        usage.codexQuota?.resolvedSource == .online
+    }
+
     private var sourceLabel: String {
         switch config.providerType {
-        case .codexLocal: return "本机快照"
+        case .codexLocal: return usage.codexQuota?.sourceLabel() ?? "暂无数据"
         case .deepSeek: return "API 余额"
         case .miniMax: return isPercentQuota ? "订阅额度" : "API 额度"
         default: return "用量统计"

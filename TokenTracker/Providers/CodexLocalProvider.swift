@@ -5,15 +5,19 @@ struct CodexLocalProvider: UsageProvider {
     static var providerType: ProviderType { .codexLocal }
 
     func fetchUsage(config: ProviderConfig) async throws -> UsageData {
+        let home = try Self.codexHome()
+        return try await Task.detached(priority: .utility) {
+            try Self.readUsage(config: config, home: home, now: Date())
+        }.value
+    }
+
+    static func codexHome() throws -> URL {
         let configuredHome = ProcessInfo.processInfo.environment["CODEX_HOME"]
         guard configuredHome == nil || configuredHome!.hasPrefix("/") else {
             throw ProviderError.unsupported("CODEX_HOME 必须是绝对路径。")
         }
-        let home = configuredHome.map { URL(fileURLWithPath: $0) }
+        return configuredHome.map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
-        return try await Task.detached(priority: .utility) {
-            try Self.readUsage(config: config, home: home, now: Date())
-        }.value
     }
 
     static func readUsage(config: ProviderConfig, home: URL, now: Date) throws -> UsageData {
@@ -83,7 +87,7 @@ struct CodexLocalProvider: UsageProvider {
               limits.limitID == nil || limits.limitID == "codex",
               let timestamp = parseDate(event.timestamp), timestamp <= now.addingTimeInterval(60) else { return nil }
         return CodexQuotaSnapshot(primary: limits.primary?.window, secondary: limits.secondary?.window,
-                                  observedAt: timestamp)
+                                  observedAt: timestamp, source: .local)
     }
 
     private static func parseDate(_ value: String) -> Date? {

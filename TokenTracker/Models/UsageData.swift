@@ -78,10 +78,29 @@ struct UsageData: Codable, Identifiable {
     }
 }
 
+/// Where a Codex quota observation came from.
+enum CodexQuotaSource: String, Codable {
+    case online
+    case local
+}
+
 struct CodexQuotaSnapshot: Codable {
     var primary: CodexQuotaWindow?
     var secondary: CodexQuotaWindow?
     var observedAt: Date
+    /// Missing on snapshots written before online lookup existed.
+    var source: CodexQuotaSource? = nil
+
+    var resolvedSource: CodexQuotaSource { source ?? .local }
+
+    func sourceLabel(timeZone: TimeZone = .current) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "HH:mm"
+        formatter.timeZone = timeZone
+        let origin = resolvedSource == .online ? "在线" : "本机快照"
+        return "\(origin)（\(formatter.string(from: observedAt))）"
+    }
 
     func isStale(at now: Date = Date()) -> Bool {
         now.timeIntervalSince(observedAt) > 15 * 60
