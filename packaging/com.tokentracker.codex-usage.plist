@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template. Install with scripts/install-codex-usage-agent.sh, which fills in
+     __FETCH_SCRIPT__ and __INTERVAL__ and loads exactly one job. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.tokentracker.codex-usage</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/python3</string>
+		<string>__FETCH_SCRIPT__</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>__INTERVAL__</integer>
+	<key>StandardOutPath</key>
+	<string>/tmp/tokentracker-codex-usage.log</string>
+	<key>StandardErrorPath</key>
+	<string>/tmp/tokentracker-codex-usage.log</string>
+</dict>
+</plist>

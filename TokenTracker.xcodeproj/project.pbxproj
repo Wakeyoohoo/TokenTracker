@@ -28,8 +28,7 @@
 		A10000018 /* AddProviderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000018; };
 		A10000019 /* Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000019; };
 		A10000020 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000020; };
-		A10000023 /* CodexLocalProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000023; };
-		A10000026 /* CodexOnlineQuotaProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000026; };
+		A10000027 /* CodexUsageFileProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000027; };
 		A10000024 /* ProviderBrandIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000024; };
 		A10000025 /* StatusBarRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000025; };
 /* End PBXBuildFile section */
@@ -58,8 +57,7 @@
 		B10000019 /* Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Extensions.swift; sourceTree = "<group>"; };
 		B10000020 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B10000021 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		B10000023 /* CodexLocalProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexLocalProvider.swift; sourceTree = "<group>"; };
-		B10000026 /* CodexOnlineQuotaProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexOnlineQuotaProvider.swift; sourceTree = "<group>"; };
+		B10000027 /* CodexUsageFileProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexUsageFileProvider.swift; sourceTree = "<group>"; };
 		B10000024 /* ProviderBrandIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderBrandIcon.swift; sourceTree = "<group>"; };
 		B10000025 /* StatusBarRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusBarRenderer.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -120,8 +118,7 @@
 				B10000010 /* GeminiProvider.swift */,
 				B10000011 /* CustomProvider.swift */,
 				B10000022 /* ClaudeCLIProvider.swift */,
-				B10000023 /* CodexLocalProvider.swift */,
-				B10000026 /* CodexOnlineQuotaProvider.swift */,
+				B10000027 /* CodexUsageFileProvider.swift */,
 			);
 			path = Providers;
 			sourceTree = "<group>";
@@ -256,8 +253,7 @@
 				A10000017 /* SettingsView.swift in Sources */,
 				A10000018 /* AddProviderView.swift in Sources */,
 				A10000019 /* Extensions.swift in Sources */,
-				A10000023 /* CodexLocalProvider.swift in Sources */,
-				A10000026 /* CodexOnlineQuotaProvider.swift in Sources */,
+				A10000027 /* CodexUsageFileProvider.swift in Sources */,
 				A10000024 /* ProviderBrandIcon.swift in Sources */,
 				A10000025 /* StatusBarRenderer.swift in Sources */,
 			);
