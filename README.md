@@ -10,7 +10,7 @@ TokenTracker 是一款 macOS 菜单栏应用，用于聚合查询和展示各 AI
 
 ## 功能特性
 
-- **Codex 订阅额度** - 优先用本机 Codex 登录在线查询 5h/周额度，失败时回退本机会话快照；token 只读、不写回
+- **Codex 订阅额度** - 由单一取数脚本在线读取 5h/周额度，失败回退本机会话快照；应用只读统一 JSON
 - **品牌图标** - 菜单栏采用单色品牌图标与两行指标，卡片和设置列表同步展示
 - **菜单栏常驻** - 点击顶部菜单栏图标快速查看各平台消耗情况
 - **多平台支持** - 支持 OpenAI、DeepSeek、MiniMax 等主流模型提供商（Anthropic/Gemini 需手动输入）
@@ -22,7 +22,7 @@ TokenTracker 是一款 macOS 菜单栏应用，用于聚合查询和展示各 AI
 
 | Provider | 支持状态 |
 |----------|---------|
-| Codex 订阅额度 | ✅ 在线优先，失败回退本地快照 |
+| Codex 订阅额度 | ✅ 单一取数脚本，在线优先、失败回退本地快照 |
 | OpenAI API 用量 | ✅ |
 | DeepSeek | ✅ |
 | MiniMax | ✅ |
@@ -55,7 +55,7 @@ open TokenTracker.xcodeproj
 3. 启用需要的平台并填入 API Key
 4. 点击"测试连接"验证配置
 
-Codex 无需 API Key：在设置中启用 **Codex**，应用会只读 `~/.codex/auth.json` 并在线查询订阅额度；网络失败、401 或响应结构变化时回退到本机会话快照。卡片会标注「在线（HH:MM）」或「本机快照（HH:MM）」，菜单栏以 `~` 标记过期数据。在线请求至少间隔 5 分钟；本机快照可能来自不同账号/工作区，不能当作实时额度或 API 余额。
+Codex 无需 API Key：`scripts/codex-usage.py` 是唯一取数入口，在线调用 `codex app-server` 的 `account/rateLimits/read`，失败时回退本机会话快照，并把统一 JSON 写到 `/tmp/tokentracker/codex-usage.json`。应用只读该文件；唯一的定时刷新者是 launchd 任务 `com.tokentracker.codex-usage`（用 `scripts/install-codex-usage-agent.sh` 安装）。卡片会标注「在线（HH:MM）」或「本机快照（HH:MM）」，菜单栏以 `~` 标记过期数据；本机快照可能来自不同账号/工作区，不能当作实时额度或 API 余额。详见 [docs/codex-usage.md](docs/codex-usage.md)。
 
 工程审查与访问边界已在本地评估，相关细节不随仓库发布。
 

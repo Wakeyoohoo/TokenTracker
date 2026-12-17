@@ -54,7 +54,7 @@ struct ProviderCardView: View {
                 codexRow(usage.codexQuota?.secondary, fallback: "长周期", now: now)
                 if usage.codexQuota?.isStale(at: now) == true {
                     Label(codexSnapshotIsOnline
-                          ? "在线数据已超过 15 分钟，刷新可更新。"
+                          ? "额度文件超过 15 分钟未更新，检查定时刷新任务。"
                           : "旧快照，仅供参考；正常使用 Codex 后刷新。",
                           systemImage: "clock.badge.exclamationmark")
                         .font(.caption2).foregroundStyle(.orange)
@@ -98,8 +98,8 @@ struct ProviderCardView: View {
                 Text(codexSnapshotIsOnline ? "在线额度，来自本机 Codex 登录账号" : "本机快照，未核验当前账号或工作区")
                     .font(.caption2).foregroundStyle(secondaryText)
                     .help(codexSnapshotIsOnline
-                          ? "使用本机 Codex 登录凭据在线查询；不写回凭据，不记录 token。"
-                          : "只读本机日志，不主动查询账号。快照可能过期，不代表 API 余额或 Token 消耗。")
+                          ? "由 scripts/codex-usage.py 经 codex app-server 获取，不记录 token。"
+                          : "定时脚本在线取数失败时读取的本机会话快照。快照可能过期，不代表 API 余额或 Token 消耗。")
             }
         }
     }
