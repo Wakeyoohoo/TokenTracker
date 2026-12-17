@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import Combine
 import ServiceManagement
+import os
 
 /// Main view model that manages all providers and usage data
 @MainActor
@@ -15,6 +16,8 @@ final class TokenTrackerViewModel: ObservableObject {
     @Published var showAddProvider = false
     /// Non-nil when a Keychain migration or write failed; the message never contains key values.
     @Published var storageWarning: String?
+    /// Providers whose Keychain read hit the deadline; their credentials are unknown.
+    @Published var credentialTimeouts: Set<String> = []
     
     private var lastRefreshAttempt = Date.distantPast
     /// Polling interval in seconds
@@ -30,8 +33,20 @@ final class TokenTrackerViewModel: ObservableObject {
     var onShowStatusBarChanged: ((Bool) -> Void)?
 
     private var pollingTimer: Timer?
+    private var credentialLoadTask: Task<Void, Never>?
     private let registry = ProviderRegistry.shared
     private let configManager = ConfigFileManager.shared
+    private let credentialLogger = Logger(subsystem: "com.tokentracker", category: "Credentials")
+
+    /// Per-provider deadline for Keychain reads. The environment override exists so
+    /// the degraded path can be exercised without breaking the real login keychain.
+    static let defaultCredentialTimeout: TimeInterval = 5
+
+    static var credentialTimeout: TimeInterval {
+        guard let raw = ProcessInfo.processInfo.environment["TOKENTRACKER_KEYCHAIN_TIMEOUT"],
+              let seconds = TimeInterval(raw) else { return defaultCredentialTimeout }
+        return max(0, seconds)
+    }
     
     // MARK: - Computed
     
@@ -146,21 +161,19 @@ final class TokenTrackerViewModel: ObservableObject {
     static let shared = TokenTrackerViewModel()
     
     private init() {
-        let failedAccounts = SecretStore.shared.migrateLegacyDefaults()
-        if !failedAccounts.isEmpty {
-            storageWarning = "有 \(failedAccounts.count) 个 API Key 未能迁移到 Keychain，旧值已保留：\(failedAccounts.joined(separator: "、"))"
-        }
+        // No Keychain work here: the App body may build this object before the
+        // status item exists. Credentials load from startCredentialLoad().
         loadProviders()
         syncLaunchAtLoginStatus()
     }
-    
+
     // MARK: - Provider Management
-    
+
     func loadProviders() {
         // Start with built-in providers
         var allConfigs = ProviderRegistry.builtInConfigs
-        
-        // Load saved state (enabled/disabled, API keys, status bar visibility)
+
+        // Load saved state (enabled/disabled, status bar visibility)
         for i in 0..<allConfigs.count {
             let id = allConfigs[i].id
             allConfigs[i].isEnabled = UserDefaults.standard.bool(forKey: "provider_\(id)_enabled")
@@ -168,21 +181,104 @@ final class TokenTrackerViewModel: ObservableObject {
             if UserDefaults.standard.object(forKey: "provider_\(id)_showInStatusBar") != nil {
                 allConfigs[i].showInStatusBar = UserDefaults.standard.bool(forKey: "provider_\(id)_showInStatusBar")
             }
-            allConfigs[i].apiKey = allConfigs[i].providerType == .codexLocal ? "" : (SecretStore.shared.read(for: id) ?? "")
         }
-        
+
         // Load custom providers from config files
         let customProviders = configManager.loadCustomProviders()
         for var custom in customProviders {
-            custom.apiKey = SecretStore.shared.read(for: custom.id) ?? custom.apiKey
             custom.isEnabled = UserDefaults.standard.bool(forKey: "provider_\(custom.id)_enabled")
             if UserDefaults.standard.object(forKey: "provider_\(custom.id)_showInStatusBar") != nil {
                 custom.showInStatusBar = UserDefaults.standard.bool(forKey: "provider_\(custom.id)_showInStatusBar")
             }
             allConfigs.append(custom)
         }
-        
+
         providers = allConfigs
+    }
+
+    /// Loads every provider's secret off the main thread. Called by the app delegate
+    /// only after the status item exists, so a stuck Keychain cannot hide the icon.
+    func startCredentialLoad() {
+        guard credentialLoadTask == nil else { return }
+        credentialLoadTask = Task { [weak self] in
+            await self?.loadCredentials()
+        }
+    }
+
+    private func loadCredentials() async {
+        let store = SecretStore.shared
+        let timeout = Self.credentialTimeout
+        let embeddedKeys = Dictionary(
+            providers
+                .filter { $0.providerType == .custom && !$0.apiKey.isEmpty }
+                .map { ($0.id, $0.apiKey) },
+            uniquingKeysWith: { first, _ in first })
+
+        async let migration = store.migrateLegacyDefaults(timeout: timeout)
+
+        var outcomes: [(String, SecretReadOutcome)] = []
+        await withTaskGroup(of: (String, SecretReadOutcome).self) { group in
+            for config in providers where config.providerType != .codexLocal {
+                group.addTask {
+                    (config.id, await store.read(for: config.id, timeout: timeout))
+                }
+            }
+            for await outcome in group { outcomes.append(outcome) }
+        }
+
+        if let failures = await migration {
+            storageWarning = failures.isEmpty ? nil
+                : "有 \(failures.count) 个 API Key 未能迁移到 Keychain，旧值已保留：\(failures.joined(separator: "、"))"
+        } else {
+            storageWarning = "钥匙串读取超时，旧密钥暂未迁移。"
+        }
+        applyCredentialOutcomes(outcomes, embeddedKeys: embeddedKeys)
+    }
+
+    private func applyCredentialOutcomes(
+        _ outcomes: [(String, SecretReadOutcome)],
+        embeddedKeys: [String: String]
+    ) {
+        var timeouts = Set<String>()
+        var needsFetch: [ProviderConfig] = []
+
+        for (id, outcome) in outcomes {
+            guard let index = providers.firstIndex(where: { $0.id == id }) else { continue }
+            switch outcome {
+            case .timedOut:
+                // A config file that still embeds its key can run without the Keychain.
+                if providers[index].apiKey.isEmpty { timeouts.insert(id) }
+            case .value(let value):
+                if let value, !value.isEmpty {
+                    providers[index].apiKey = value
+                    if providers[index].isEnabled { needsFetch.append(providers[index]) }
+                }
+                if let embedded = embeddedKeys[id] {
+                    persistEmbeddedKey(embedded, for: providers[index], keychainHasValue: value != nil)
+                }
+            }
+        }
+
+        credentialTimeouts = timeouts
+        if !timeouts.isEmpty {
+            credentialLogger.info("Keychain read timed out for \(timeouts.count) provider(s)")
+        }
+        // The initial poll may have run before these secrets arrived.
+        for provider in needsFetch {
+            Task { await fetchUsage(for: provider) }
+        }
+    }
+
+    /// Scrubs the plaintext key from a legacy custom-provider file once the Keychain
+    /// holds it. Left on disk when the Keychain write fails.
+    private func persistEmbeddedKey(_ key: String, for config: ProviderConfig, keychainHasValue: Bool) {
+        var config = config
+        config.apiKey = ""
+        Task.detached(priority: .utility) {
+            let stored = keychainHasValue || ((try? SecretStore.shared.save(key, for: config.id)) != nil)
+            guard stored else { return }
+            try? ConfigFileManager.shared.saveCustomProvider(config)
+        }
     }
     
     func saveProvider(_ config: ProviderConfig) {

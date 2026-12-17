@@ -40,16 +40,8 @@ final class ConfigFileManager {
                 var config = try JSONDecoder().decode(ProviderConfig.self, from: data)
                 config.isBuiltIn = false
                 config.providerType = .custom
-                // Older files embedded the key; move it to the Keychain and scrub the file.
-                if !config.apiKey.isEmpty {
-                    let stored = SecretStore.shared.read(for: config.id)
-                    let migrated = stored != nil
-                        || ((try? SecretStore.shared.save(config.apiKey, for: config.id)) != nil)
-                    if migrated {
-                        config.apiKey = ""
-                        try? saveCustomProvider(config)
-                    }
-                }
+                // Older files embedded the key. The view model moves it to the
+                // Keychain off the main thread and scrubs the file afterwards.
                 configs.append(config)
             } catch {
                 print("Failed to load provider config from \(file.lastPathComponent): \(error)")
