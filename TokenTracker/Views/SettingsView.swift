@@ -340,7 +340,12 @@ struct SettingsView: View {
                 GroupBox("连接状态") {
                     VStack(alignment: .leading, spacing: 8) {
                         if let usage = viewModel.usageData[config.id] {
-                            if let error = usage.errorMessage {
+                            if case .stale(let lastUpdated) = viewModel.cardStatus(for: config.id) {
+                                Label("刷新失败，上次更新于 \(lastUpdated.formatted(date: .abbreviated, time: .shortened))",
+                                      systemImage: "clock.arrow.circlepath")
+                                    .font(.caption)
+                                    .foregroundColor(.orange)
+                            } else if let error = usage.errorMessage {
                                 HStack {
                                     Label(error, systemImage: "exclamationmark.triangle")
                                         .font(.caption)

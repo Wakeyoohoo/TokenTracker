@@ -132,7 +132,7 @@ struct CodexQuotaWindow: Codable {
 
 struct ModelUsage: Codable, Identifiable {
     var id: String { modelName }
-    
+
     let modelName: String
     var inputTokens: Int64
     var outputTokens: Int64
@@ -143,4 +143,56 @@ struct ModelUsage: Codable, Identifiable {
     var refreshExpiryTimestamp: TimeInterval? = nil // Model-level expiry unix timestamp (seconds)
     var weeklyRefreshExpiryTimestamp: TimeInterval? = nil // Model-level weekly reset unix timestamp
     var weeklyRemainingPercent: Double? = nil
+}
+
+/// Mutually exclusive load state for one provider.
+enum ProviderLoadState: Equatable {
+    case idle
+    case reading
+    case ok
+    case failed(String)
+}
+
+/// What a provider card renders for one load state.
+enum ProviderCardStatus: Equatable {
+    case loading
+    case fresh
+    case stale(lastUpdated: Date)
+    case unavailable(message: String)
+}
+
+enum ProviderLoadOutcome {
+    case success(UsageData)
+    case failure(String)
+}
+
+extension ProviderLoadState {
+    /// Applies one fetch outcome. A failure keeps the previous payload so the card
+    /// can report its age instead of showing a banner over data.
+    static func apply(_ outcome: ProviderLoadOutcome,
+                      for providerId: String,
+                      states: inout [String: ProviderLoadState],
+                      usage: inout [String: UsageData]) {
+        switch outcome {
+        case .success(let data):
+            usage[providerId] = data
+            states[providerId] = .ok
+        case .failure(let message):
+            states[providerId] = .failed(message)
+        }
+    }
+
+    /// Failure and data never share a card: a failed load with a payload becomes
+    /// `.stale`, only a failed load without one becomes `.unavailable`.
+    static func cardStatus(_ providerId: String,
+                           states: [String: ProviderLoadState],
+                           usage: [String: UsageData]) -> ProviderCardStatus {
+        let state = states[providerId] ?? .idle
+        guard let data = usage[providerId] else {
+            if case .failed(let message) = state { return .unavailable(message: message) }
+            return .loading
+        }
+        if case .failed = state { return .stale(lastUpdated: data.fetchedAt) }
+        return .fresh
+    }
 }
