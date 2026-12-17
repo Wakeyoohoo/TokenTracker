@@ -1,3 +1,0 @@
-Timestamp               Ty Process[PID:TID]
-2026-12-17 18:47:10.209 Df TokenTracker[22110:59338] [com.tokentracker:Startup] status item ready
-2026-12-17 18:47:10.270 I  TokenTracker[22110:59338] [com.tokentracker:Credentials] Keychain read timed out for 7 provider(s)
