@@ -49,9 +49,16 @@ struct ProviderCardView: View {
                     .font(.caption2).foregroundStyle(.orange).textSelection(.enabled)
             }
 
-            if viewModel.credentialTimeouts.contains(config.id) {
-                Label("凭据读取超时，用量暂不可用", systemImage: "key.slash")
+            switch viewModel.cardStatus(for: config.id) {
+            case .unavailable(let message):
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(.caption2).foregroundStyle(.orange).textSelection(.enabled)
+            case .stale(let lastUpdated):
+                Label("上次更新于 \(lastUpdated.formatted(date: .abbreviated, time: .shortened))",
+                      systemImage: "clock.arrow.circlepath")
                     .font(.caption2).foregroundStyle(.orange)
+            case .loading, .fresh:
+                EmptyView()
             }
 
             if config.providerType == .codexLocal {
