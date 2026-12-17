@@ -6,6 +6,7 @@ final class TokenTrackerViewModel: ObservableObject {
     @Published var isPopoverVisible = false
     @Published var providers: [ProviderConfig] = []
     @Published var usageData: [String: UsageData] = [:]
+    @Published var credentialTimeouts: Set<String> = []
     var enabledProviders: [ProviderConfig] { providers.filter { $0.isEnabled } }
     var isRefreshing = false
     var lastRefreshTime: Date? = nil
@@ -64,6 +65,10 @@ struct MenuBarPreview {
             ModelUsage(modelName: "MiniMax-M2", inputTokens: 0, outputTokens: 0, cost: 1,
                        totalQuota: 100, remainingQuota: 99, weeklyRemainingPercent: 75)
         ]
+        let timeoutModel = TokenTrackerViewModel()
+        timeoutModel.credentialTimeouts = [deepseek.id]
+        let timeoutUsage = UsageData.error(providerId: deepseek.id, providerName: deepseek.displayName,
+                                           message: "Invalid API key")
         let content = VStack(alignment: .leading, spacing: 16) {
             Text("统一卡片与菜单栏预览").font(.headline)
             Text("示例数据").font(.caption).foregroundStyle(.secondary)
@@ -77,6 +82,7 @@ struct MenuBarPreview {
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: codex, usage: onlineUsage)
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: deepseek, usage: deepseekUsage)
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: minimax, usage: minimaxUsage)
+            ProviderCardView(viewModel: timeoutModel, config: deepseek, usage: timeoutUsage)
             HStack(spacing: 20) {
                 ForEach([codex, deepseek, minimax, config(.anthropic, name: "Claude"), config(.gemini, name: "Gemini")]) { provider in
                     VStack(spacing: 5) {
