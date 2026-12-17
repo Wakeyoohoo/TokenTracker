@@ -6,11 +6,14 @@ final class TokenTrackerViewModel: ObservableObject {
     @Published var isPopoverVisible = false
     @Published var providers: [ProviderConfig] = []
     @Published var usageData: [String: UsageData] = [:]
-    @Published var credentialTimeouts: Set<String> = []
+    @Published var providerStates: [String: ProviderLoadState] = [:]
     var enabledProviders: [ProviderConfig] { providers.filter { $0.isEnabled } }
     var isRefreshing = false
     var lastRefreshTime: Date? = nil
     func refreshAll() async {}
+    func cardStatus(for id: String) -> ProviderCardStatus {
+        ProviderLoadState.cardStatus(id, states: providerStates, usage: usageData)
+    }
 }
 
 @main
@@ -66,9 +69,11 @@ struct MenuBarPreview {
                        totalQuota: 100, remainingQuota: 99, weeklyRemainingPercent: 75)
         ]
         let timeoutModel = TokenTrackerViewModel()
-        timeoutModel.credentialTimeouts = [deepseek.id]
-        let timeoutUsage = UsageData.error(providerId: deepseek.id, providerName: deepseek.displayName,
-                                           message: "Invalid API key")
+        timeoutModel.providerStates = [deepseek.id: .failed("凭据读取超时，用量暂不可用")]
+        let timeoutUsage = UsageData.empty(providerId: deepseek.id, providerName: deepseek.displayName)
+        let staleModel = TokenTrackerViewModel()
+        staleModel.usageData = [deepseek.id: deepseekUsage]
+        staleModel.providerStates = [deepseek.id: .failed("网络请求超时")]
         let content = VStack(alignment: .leading, spacing: 16) {
             Text("统一卡片与菜单栏预览").font(.headline)
             Text("示例数据").font(.caption).foregroundStyle(.secondary)
@@ -83,6 +88,7 @@ struct MenuBarPreview {
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: deepseek, usage: deepseekUsage)
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: minimax, usage: minimaxUsage)
             ProviderCardView(viewModel: timeoutModel, config: deepseek, usage: timeoutUsage)
+            ProviderCardView(viewModel: staleModel, config: deepseek, usage: deepseekUsage)
             HStack(spacing: 20) {
                 ForEach([codex, deepseek, minimax, config(.anthropic, name: "Claude"), config(.gemini, name: "Gemini")]) { provider in
                     VStack(spacing: 5) {
