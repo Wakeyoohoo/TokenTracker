@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Combine
+import os
 
 @main
 struct TokenTrackerApp: App {
@@ -23,29 +24,35 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var lastRenderKey: String = ""
     private var freshnessTimer: Timer?
+    private let startupLogger = Logger(subsystem: "com.tokentracker", category: "Startup")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let viewModel = TokenTrackerViewModel.shared
+
         // 创建状态栏项
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.isVisible = TokenTrackerViewModel.shared.showStatusBar
-        
+        statusItem.isVisible = viewModel.showStatusBar
+
         if let button = statusItem.button {
             button.image = NSImage(systemSymbolName: "chart.bar.fill", accessibilityDescription: "TokenTracker")
             button.action = #selector(togglePopover(_:))
             button.target = self
         }
-        
+
+        // Keychain reads start only once the status item exists and never touch the main thread.
+        viewModel.startCredentialLoad()
+        startupLogger.notice("status item ready")
+
         // 设置弹窗
         popover = NSPopover()
         popover.contentSize = NSSize(width: 380, height: 650)
         popover.behavior = .transient
         popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: MenuBarView(
-            viewModel: TokenTrackerViewModel.shared,
+            viewModel: viewModel,
             onHeightChange: { [weak self] height in self?.resizePopover(height: height) }))
-        
+
         // 核心性能优化：通过 debounce (节流) 减少标题更新次数
-        let viewModel = TokenTrackerViewModel.shared
         Publishers.CombineLatest(viewModel.$providers, viewModel.$usageData)
             .debounce(for: .milliseconds(150), scheduler: RunLoop.main) // 150ms 窗口合并重复更新
             .sink { [weak self] _ in self?.updateTitle() }
