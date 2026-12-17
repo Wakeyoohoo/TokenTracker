@@ -16,8 +16,8 @@ final class TokenTrackerViewModel: ObservableObject {
     @Published var showAddProvider = false
     /// Non-nil when a Keychain migration or write failed; the message never contains key values.
     @Published var storageWarning: String?
-    /// Providers whose Keychain read hit the deadline; their credentials are unknown.
-    @Published var credentialTimeouts: Set<String> = []
+    /// Mutually exclusive per-provider load state; a success clears an earlier failure.
+    @Published private(set) var providerStates: [String: ProviderLoadState] = [:]
     
     private var lastRefreshAttempt = Date.distantPast
     /// Polling interval in seconds
@@ -41,6 +41,7 @@ final class TokenTrackerViewModel: ObservableObject {
     /// Per-provider deadline for Keychain reads. The environment override exists so
     /// the degraded path can be exercised without breaking the real login keychain.
     static let defaultCredentialTimeout: TimeInterval = 5
+    static let credentialTimeoutMessage = "凭据读取超时，用量暂不可用"
 
     static var credentialTimeout: TimeInterval {
         guard let raw = ProcessInfo.processInfo.environment["TOKENTRACKER_KEYCHAIN_TIMEOUT"],
@@ -80,7 +81,7 @@ final class TokenTrackerViewModel: ObservableObject {
                 return StatusBarMetric(config: config,
                                        top: row(snapshot.primary, fallback: "短"),
                                        bottom: row(snapshot.secondary, fallback: "长"),
-                                       isDimmed: stale || usage?.errorMessage != nil)
+                                       isDimmed: stale || isLoadFailed(config.id) || usage?.errorMessage != nil)
             }
             guard let usage = usage else {
                 return StatusBarMetric(config: config, top: "—", bottom: "—", isDimmed: true)
@@ -93,14 +94,24 @@ final class TokenTrackerViewModel: ObservableObject {
                 }
                 return StatusBarMetric(config: config, top: row("5h", remaining),
                                        bottom: row("7d", usage.weeklyRemainingPercent),
-                                       isDimmed: usage.errorMessage != nil)
+                                       isDimmed: isLoadFailed(config.id) || usage.errorMessage != nil)
             }
             let value = menuBarPrimaryValue(for: usage)
             let percentage = usage.usagePercentage.map { "\(Int(($0 * 100).rounded()))%" } ?? "—"
             return StatusBarMetric(config: config, top: value.isEmpty ? "—" : value,
                                    bottom: percentage,
-                                   isDimmed: usage.errorMessage != nil && value.isEmpty && usage.usagePercentage == nil)
+                                   isDimmed: (isLoadFailed(config.id) || usage.errorMessage != nil)
+                                       && value.isEmpty && usage.usagePercentage == nil)
         }
+    }
+
+    func cardStatus(for providerId: String) -> ProviderCardStatus {
+        ProviderLoadState.cardStatus(providerId, states: providerStates, usage: usageData)
+    }
+
+    private func isLoadFailed(_ providerId: String) -> Bool {
+        if case .failed = providerStates[providerId] ?? .idle { return true }
+        return false
     }
 
     /// Full provider names are retained for tooltips and VoiceOver.
@@ -259,9 +270,13 @@ final class TokenTrackerViewModel: ObservableObject {
             }
         }
 
-        credentialTimeouts = timeouts
         if !timeouts.isEmpty {
             credentialLogger.info("Keychain read timed out for \(timeouts.count) provider(s)")
+            // A fetch that already succeeded outranks a late keychain deadline.
+            for id in timeouts where providerStates[id] != ProviderLoadState.ok {
+                ProviderLoadState.apply(.failure(Self.credentialTimeoutMessage), for: id,
+                                        states: &providerStates, usage: &usageData)
+            }
         }
         // The initial poll may have run before these secrets arrived.
         for provider in needsFetch {
@@ -335,6 +350,7 @@ final class TokenTrackerViewModel: ObservableObject {
         UserDefaults.standard.removeObject(forKey: "provider_\(config.id)_enabled")
         providers.removeAll { $0.id == config.id }
         usageData.removeValue(forKey: config.id)
+        providerStates.removeValue(forKey: config.id)
     }
     
     func toggleProvider(_ config: ProviderConfig) {
@@ -376,49 +392,50 @@ final class TokenTrackerViewModel: ObservableObject {
         guard !isRefreshing && now.timeIntervalSince(lastRefreshAttempt) > 10 else {
             return
         }
-        
+
         lastRefreshAttempt = now
         isRefreshing = true
-        
-        // Collect results in a temporary dictionary to avoid intermediate UI updates
-        var newUsageData = usageData
-        
-        await withTaskGroup(of: (String, UsageData).self) { group in
+        for provider in enabledProviders {
+            providerStates[provider.id] = .reading
+        }
+
+        var results: [(String, ProviderLoadOutcome)] = []
+        await withTaskGroup(of: (String, ProviderLoadOutcome).self) { group in
             for provider in enabledProviders {
                 group.addTask { [weak self] in
-                    let data = await self?.fetchUsageInternal(for: provider)
-                    return (provider.id, data ?? .error(providerId: provider.id, providerName: provider.displayName, message: "Refresh failed"))
+                    let result = await self?.fetchUsageResult(for: provider)
+                        ?? .failure("Refresh failed")
+                    return (provider.id, result)
                 }
             }
-            
-            for await (id, data) in group {
-                newUsageData[id] = data
+
+            for await outcome in group {
+                results.append(outcome)
             }
         }
-        
-        // Update published usageData once
-        usageData = newUsageData
+
+        for (id, result) in results {
+            ProviderLoadState.apply(result, for: id, states: &providerStates, usage: &usageData)
+        }
         lastRefreshTime = Date()
         isRefreshing = false
     }
-    
-    /// Internal fetch method that returns the data instead of updating published state
-    private func fetchUsageInternal(for config: ProviderConfig) async -> UsageData {
+
+    /// Returns the outcome without touching published state, so the caller picks
+    /// when a stale payload is replaced.
+    private func fetchUsageResult(for config: ProviderConfig) async -> ProviderLoadOutcome {
         do {
-            return try await registry.fetchUsage(for: config)
+            return .success(try await registry.fetchUsage(for: config))
         } catch {
-            return UsageData.error(
-                providerId: config.id,
-                providerName: config.displayName,
-                message: error.localizedDescription
-            )
+            return .failure(error.localizedDescription)
         }
     }
-    
+
     /// Public fetch method for single provider refresh
     func fetchUsage(for config: ProviderConfig) async {
-        let data = await fetchUsageInternal(for: config)
-        usageData[config.id] = data
+        providerStates[config.id] = .reading
+        let result = await fetchUsageResult(for: config)
+        ProviderLoadState.apply(result, for: config.id, states: &providerStates, usage: &usageData)
     }
     
     // MARK: - Polling
