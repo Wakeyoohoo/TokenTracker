@@ -36,6 +36,9 @@ TokenTracker 是一款原生的 macOS 状态栏应用，用于聚合查询和统
    - 勾选 **Automatically manage signing**
    - 在 **Team** 下拉列表中，选择你自己的 Apple ID 或 Development Team。
 
+   > 本机开发也可以不配置 Apple Team，改用仓库内置的固定自签名证书，避免 ad-hoc 重签导致钥匙串反复授权：
+   > 运行 `scripts/setup-signing-identity.sh`，再按根目录 README 的「本机签名」一节构建并用 `scripts/sign-app.sh` 重签。
+
 3. **编译并运行 (Build and Run)**
 
    - 按下快捷键 `Cmd + R` (或者点击左上角的 `▶` 播放按钮)。
