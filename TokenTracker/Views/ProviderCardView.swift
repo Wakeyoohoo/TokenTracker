@@ -49,6 +49,11 @@ struct ProviderCardView: View {
                     .font(.caption2).foregroundStyle(.orange).textSelection(.enabled)
             }
 
+            if viewModel.credentialTimeouts.contains(config.id) {
+                Label("凭据读取超时，用量暂不可用", systemImage: "key.slash")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
+
             if config.providerType == .codexLocal {
                 codexRow(usage.codexQuota?.primary, fallback: "短周期", now: now)
                 codexRow(usage.codexQuota?.secondary, fallback: "长周期", now: now)

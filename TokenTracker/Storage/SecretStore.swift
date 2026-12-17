@@ -20,6 +20,32 @@ protocol SecretBackend {
     func delete(account: String) throws
 }
 
+/// Result of a background read. `timedOut` means the value is unknown because the
+/// system call never returned; it is not a "no secret stored" answer.
+enum SecretReadOutcome: Equatable {
+    case value(String?)
+    case timedOut
+}
+
+private enum TimeoutResult<Value> {
+    case finished(Value)
+    case timedOut
+}
+
+/// Lets the worker and the deadline race for the single continuation; the loser is dropped.
+private final class RaceGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !claimed else { return false }
+        claimed = true
+        return true
+    }
+}
+
 struct KeychainBackend: SecretBackend {
     let service: String
 
@@ -116,6 +142,18 @@ final class SecretStore {
         return legacy
     }
 
+    /// Runs `read(for:)` off the caller's thread. `SecItemCopyMatching` can block
+    /// forever when the login keychain is locked or its ACL prompt has no UI, so the
+    /// caller gets `.timedOut` at the deadline instead of hanging. A timeout of zero
+    /// skips the read entirely (fault injection for the degraded UI path).
+    func read(for key: String, timeout: TimeInterval) async -> SecretReadOutcome {
+        guard timeout > 0 else { return .timedOut }
+        switch await Self.raceWithTimeout(timeout, { self.read(for: key) }) {
+        case .finished(let value): return .value(value)
+        case .timedOut: return .timedOut
+        }
+    }
+
     func save(_ value: String, for key: String) throws {
         let account = Self.legacyPrefix + key
         try backend.write(value, account: account)
@@ -156,5 +194,32 @@ final class SecretStore {
         }
 
         return failures
+    }
+
+    /// Background variant of `migrateLegacyDefaults()`. Returns nil when the Keychain
+    /// did not answer in time; the legacy values stay in place for a later retry.
+    func migrateLegacyDefaults(timeout: TimeInterval) async -> [String]? {
+        guard timeout > 0 else { return nil }
+        switch await Self.raceWithTimeout(timeout, { self.migrateLegacyDefaults() }) {
+        case .finished(let failures): return failures
+        case .timedOut: return nil
+        }
+    }
+
+    /// The work itself cannot be cancelled, so on timeout its thread stays blocked.
+    private static func raceWithTimeout<Value>(
+        _ seconds: TimeInterval,
+        _ work: @escaping () -> Value
+    ) async -> TimeoutResult<Value> {
+        await withCheckedContinuation { (continuation: CheckedContinuation<TimeoutResult<Value>, Never>) in
+            let gate = RaceGate()
+            DispatchQueue.global(qos: .utility).async {
+                let value = work()
+                if gate.claim() { continuation.resume(returning: .finished(value)) }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) {
+                if gate.claim() { continuation.resume(returning: .timedOut) }
+            }
+        }
     }
 }
