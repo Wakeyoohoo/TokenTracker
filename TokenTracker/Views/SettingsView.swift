@@ -249,15 +249,15 @@ struct SettingsView: View {
                 if config.providerType == .codexLocal {
                     GroupBox("Codex 额度") {
                         VStack(alignment: .leading, spacing: 8) {
-                            Label("无需 API Key，使用本机 Codex 登录", systemImage: "lock.shield")
+                            Label("无需 API Key，读取统一额度文件", systemImage: "lock.shield")
                                 .font(.subheadline)
-                            Text("优先读取 ~/.codex/auth.json 并在线查询订阅额度；网络失败、401 或响应结构变化时，自动回退到本机会话快照。token 只用于本机请求，不写回、不记录。")
+                            Text("scripts/codex-usage.py 是唯一取数入口：优先调用 codex app-server 的 account/rateLimits/read，失败时回退本机会话快照，写入 /tmp/tokentracker/codex-usage.json。应用只读该文件。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Text("在线数据超过 15 分钟或跨过重置时间会标记为旧快照；本机快照可能来自不同账号或工作区，无法校验当前登录身份。")
+                            Text("定时刷新由唯一一个 launchd 任务负责：scripts/install-codex-usage-agent.sh。数据超过 15 分钟或跨过重置时间会标记为旧；本机快照可能来自不同账号或工作区。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Button("刷新 Codex 额度") {
+                            Button("重新读取额度文件") {
                                 Task { await viewModel.fetchUsage(for: config) }
                             }
                             .disabled(viewModel.isRefreshing)
@@ -361,7 +361,7 @@ struct SettingsView: View {
                                 }
                             } else {
                                 Label(config.providerType == .codexLocal
-                                      ? (usage.codexQuota?.resolvedSource == .online ? "已获取在线额度" : "已读取本地快照")
+                                      ? (usage.codexQuota?.resolvedSource == .online ? "已读取在线额度" : "已读取本机快照")
                                       : "已连接 ✓", systemImage: "checkmark.circle")
                                     .font(.caption)
                                     .foregroundColor(.green)

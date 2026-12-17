@@ -31,7 +31,7 @@ struct ProviderConfig: Codable, Identifiable, Equatable {
 }
 
 enum ProviderType: String, Codable, CaseIterable {
-    case codexLocal = "codex-local" // Passive, credential-free local quota snapshots
+    case codexLocal = "codex-local" // Codex subscription quota read from the shared usage file
     case openAI = "openai"
     case anthropic = "anthropic"
     case deepSeek = "deepseek"

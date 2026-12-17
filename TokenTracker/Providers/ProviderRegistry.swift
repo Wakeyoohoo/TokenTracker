@@ -9,7 +9,7 @@ final class ProviderRegistry {
     private init() {
         // Register built-in providers
         register(OpenAIProvider())
-        register(CodexOnlineQuotaProvider())
+        register(CodexUsageFileProvider())
         register(DeepSeekProvider())
         register(MiniMaxProvider())
         register(AnthropicProvider())
