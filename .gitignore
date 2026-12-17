@@ -14,3 +14,7 @@ typescript
 scripts/.idea/*
 TokenTracker.xcodeproj/project.xcworkspace/xcshareddata/WorkspaceSettings.xcsettings
 __pycache__/
+# 验收证据不入库，存到 bot home 的 acceptance/<日期>/<条目>/
+docs/reports/**/*.png
+*.sample.txt
+*.log.txt
