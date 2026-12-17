@@ -21,7 +21,8 @@ import sys
 import time
 
 DEFAULT_OUTPUT = "/tmp/tokentracker/codex-usage.json"
-SERVER_TIMEOUT = 15.0
+# app-server 冷启动在负载下可能超过 15s，等太短会直接回退旧快照。
+SERVER_TIMEOUT = 45.0
 TAIL_BYTES = 262_144
 MAX_FILES = 32
 CODEX_CANDIDATES = ("/opt/homebrew/bin/codex", "/usr/local/bin/codex")
@@ -46,6 +47,13 @@ def parse_iso(text):
     return moment
 
 
+def loadavg_text():
+    try:
+        return "%.2f" % os.getloadavg()[0]
+    except OSError:
+        return "unknown"
+
+
 def find_codex():
     override = os.environ.get("TOKENTRACKER_CODEX_BIN")
     if override:
@@ -63,7 +71,7 @@ def find_codex():
 
 
 def rpc_rate_limits(codex):
-    """Returns the id==2 result, or None on any transport/protocol failure."""
+    """Returns (id==2 result, failure text); result is None on any failure."""
     requests = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
          "params": {"clientInfo": {"name": "tokentracker", "version": "1.0"}}},
@@ -80,24 +88,23 @@ def rpc_rate_limits(codex):
             text=True, bufsize=1, env=environment,
         )
     except OSError as error:
-        print("codex app-server 启动失败: %s" % error, file=sys.stderr)
-        return None
+        return None, "app-server 启动失败: %s" % error
     try:
         for request in requests:
             process.stdin.write(json.dumps(request) + "\n")
         process.stdin.flush()
-        deadline = time.monotonic() + SERVER_TIMEOUT
+        started = time.monotonic()
+        deadline = started + SERVER_TIMEOUT
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                print("codex app-server 超时", file=sys.stderr)
-                return None
+                return None, "app-server 超时: 耗时 %.1fs, loadavg %s" % (time.monotonic() - started, loadavg_text())
             ready, _, _ = select.select([process.stdout], [], [], remaining)
             if not ready:
                 continue
             line = process.stdout.readline()
             if not line:
-                return None
+                return None, "app-server 无响应"
             try:
                 message = json.loads(line)
             except ValueError:
@@ -105,9 +112,8 @@ def rpc_rate_limits(codex):
             if message.get("id") != 2:
                 continue
             if "error" in message:
-                print("account/rateLimits/read 错误: %s" % message["error"], file=sys.stderr)
-                return None
-            return message.get("result")
+                return None, "account/rateLimits/read 错误: %s" % message["error"]
+            return message.get("result"), None
     finally:
         try:
             process.stdin.close()
@@ -136,9 +142,9 @@ def read_api():
     codex = find_codex()
     if not codex:
         return None, "codex CLI 不存在"
-    result = rpc_rate_limits(codex)
+    result, error = rpc_rate_limits(codex)
     if not isinstance(result, dict):
-        return None, "app-server 无响应"
+        return None, error or "app-server 无响应"
 
     limits = result.get("rateLimits")
     by_id = result.get("rateLimitsByLimitId") or {}
@@ -291,7 +297,8 @@ def main():
     if payload is None:
         payload, snapshot_error = read_snapshot()
         if payload is not None:
-            print("在线取数失败（%s），已回退本机快照" % api_error, file=sys.stderr)
+            print("在线取数失败（%s），已回退本机快照（source=%s sampledAt=%s）"
+                  % (api_error, payload["source"], payload["sampledAt"]), file=sys.stderr)
         else:
             print("取数失败：%s；%s" % (api_error, snapshot_error), file=sys.stderr)
             return 1
