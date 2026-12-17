@@ -60,12 +60,14 @@ DEFAULT_ICON_PATH="/System/Library/CoreServices/CoreTypes.bundle/Contents/Resour
 
 if [[ "$SKIP_BUILD" != "true" ]]; then
   echo "[1/5] Building $SCHEME ($CONFIGURATION)..."
+  # Signing happens below with the stable local identity, not Xcode's ad-hoc pass.
   xcodebuild \
     -project "$PROJECT_FILE" \
     -scheme "$SCHEME" \
     -configuration "$CONFIGURATION" \
     -sdk "$SDK" \
     -derivedDataPath "$DERIVED_DATA_PATH" \
+    CODE_SIGNING_ALLOWED=NO \
     build
 fi
 
@@ -74,6 +76,9 @@ if [[ ! -d "$APP_PATH" ]]; then
   echo "Run without --skip-build or verify --derived-data path." >&2
   exit 1
 fi
+
+echo "Signing with local identity..."
+"$PROJECT_ROOT/scripts/sign-app.sh" "$APP_PATH"
 
 mkdir -p "$OUTPUT_DIR"
 rm -f "$OUTPUT_DMG_PATH"
