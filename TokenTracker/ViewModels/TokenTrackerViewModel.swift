@@ -34,9 +34,13 @@ final class TokenTrackerViewModel: ObservableObject {
 
     private var pollingTimer: Timer?
     private var credentialLoadTask: Task<Void, Never>?
+    private var fetchRetryTasks: [String: Task<Void, Never>] = [:]
+    private var fetchRetryGenerations: [String: UUID] = [:]
     private let registry = ProviderRegistry.shared
     private let configManager = ConfigFileManager.shared
     private let credentialLogger = Logger(subsystem: "com.tokentracker", category: "Credentials")
+    private let fetchRetryLogger = Logger(subsystem: "com.tokentracker", category: "FetchRetry")
+    private lazy var signingCDHash: String? = SigningIdentity.currentCDHash()
 
     /// Per-provider deadline for Keychain reads. The environment override exists so
     /// the degraded path can be exercised without breaking the real login keychain.
@@ -250,7 +254,7 @@ final class TokenTrackerViewModel: ObservableObject {
         _ outcomes: [(String, SecretReadOutcome)],
         embeddedKeys: [String: String]
     ) {
-        var timeouts = Set<String>()
+        var credentialFailures: [(id: String, code: String)] = []
         var needsFetch: [ProviderConfig] = []
 
         for (id, outcome) in outcomes {
@@ -258,7 +262,13 @@ final class TokenTrackerViewModel: ObservableObject {
             switch outcome {
             case .timedOut:
                 // A config file that still embeds its key can run without the Keychain.
-                if providers[index].apiKey.isEmpty { timeouts.insert(id) }
+                if providers[index].apiKey.isEmpty {
+                    credentialFailures.append((id, "timeout"))
+                }
+            case .authFailed(let status):
+                if providers[index].apiKey.isEmpty {
+                    credentialFailures.append((id, "\(status)"))
+                }
             case .value(let value):
                 if let value, !value.isEmpty {
                     providers[index].apiKey = value
@@ -270,18 +280,31 @@ final class TokenTrackerViewModel: ObservableObject {
             }
         }
 
-        if !timeouts.isEmpty {
-            credentialLogger.info("Keychain read timed out for \(timeouts.count) provider(s)")
-            // A fetch that already succeeded outranks a late keychain deadline.
-            for id in timeouts where providerStates[id] != ProviderLoadState.ok {
-                ProviderLoadState.apply(.failure(Self.credentialTimeoutMessage), for: id,
-                                        states: &providerStates, usage: &usageData)
+        if !credentialFailures.isEmpty {
+            credentialLogger.info("Keychain credential unavailable for \(credentialFailures.count) provider(s)")
+            // Keychain failures are not retried: the ACL prompt will not answer itself.
+            for failure in credentialFailures {
+                guard let index = providers.firstIndex(where: { $0.id == failure.id }) else { continue }
+                logKeychainAbort(for: providers[index], code: failure.code)
+                if providerStates[failure.id] != ProviderLoadState.ok {
+                    ProviderLoadState.apply(.failure(Self.credentialTimeoutMessage), for: failure.id,
+                                            states: &providerStates, usage: &usageData)
+                }
             }
         }
         // The initial poll may have run before these secrets arrived.
         for provider in needsFetch {
             Task { await fetchUsage(for: provider) }
         }
+    }
+
+    private func logKeychainAbort(for config: ProviderConfig, code: String) {
+        let line = FetchRetryLogFormat.abort(
+            providerName: config.displayName,
+            providerId: config.id,
+            failure: FetchFailure(kind: .keychain, code: code, message: "keychain read did not return a secret"),
+            cdhash: signingCDHash)
+        fetchRetryLogger.error("\(line, privacy: .public)")
     }
 
     /// Scrubs the plaintext key from a legacy custom-provider file once the Keychain
@@ -348,11 +371,12 @@ final class TokenTrackerViewModel: ObservableObject {
             reportStorageFailure(error)
         }
         UserDefaults.standard.removeObject(forKey: "provider_\(config.id)_enabled")
+        cancelFetchRetry(for: config.id)
         providers.removeAll { $0.id == config.id }
         usageData.removeValue(forKey: config.id)
         providerStates.removeValue(forKey: config.id)
     }
-    
+
     func toggleProvider(_ config: ProviderConfig) {
         guard let index = providers.firstIndex(where: { $0.id == config.id }) else { return }
         providers[index].isEnabled.toggle()
@@ -360,6 +384,8 @@ final class TokenTrackerViewModel: ObservableObject {
 
         if providers[index].isEnabled {
             Task { await fetchUsage(for: providers[index]) }
+        } else {
+            cancelFetchRetry(for: config.id)
         }
     }
 
@@ -381,6 +407,8 @@ final class TokenTrackerViewModel: ObservableObject {
 
         if enabled && didChange {
             Task { await refreshAll() }
+        } else if !enabled {
+            cancelAllFetchRetries()
         }
     }
     
@@ -395,16 +423,19 @@ final class TokenTrackerViewModel: ObservableObject {
 
         lastRefreshAttempt = now
         isRefreshing = true
+        // A new trigger supersedes any pending backoff sequence.
+        cancelAllFetchRetries()
         for provider in enabledProviders {
             providerStates[provider.id] = .reading
         }
 
-        var results: [(String, ProviderLoadOutcome)] = []
-        await withTaskGroup(of: (String, ProviderLoadOutcome).self) { group in
+        var results: [(String, FetchAttempt)] = []
+        await withTaskGroup(of: (String, FetchAttempt).self) { group in
             for provider in enabledProviders {
                 group.addTask { [weak self] in
-                    let result = await self?.fetchUsageResult(for: provider)
-                        ?? .failure("Refresh failed")
+                    let result = await self?.fetchAttempt(for: provider)
+                        ?? .failure(FetchFailure(kind: .nonRetryable, code: "deallocated",
+                                                 message: "Refresh failed"))
                     return (provider.id, result)
                 }
             }
@@ -414,28 +445,128 @@ final class TokenTrackerViewModel: ObservableObject {
             }
         }
 
-        for (id, result) in results {
-            ProviderLoadState.apply(result, for: id, states: &providerStates, usage: &usageData)
+        for (id, attempt) in results {
+            applyFetchAttempt(attempt, for: id)
+            if let provider = providers.first(where: { $0.id == id }) {
+                scheduleRetryIfNeeded(after: attempt, for: provider)
+            }
         }
         lastRefreshTime = Date()
         isRefreshing = false
     }
 
-    /// Returns the outcome without touching published state, so the caller picks
-    /// when a stale payload is replaced.
-    private func fetchUsageResult(for config: ProviderConfig) async -> ProviderLoadOutcome {
+    /// Keeps the typed failure so the caller can decide whether to back off.
+    private func fetchAttempt(for config: ProviderConfig) async -> FetchAttempt {
         do {
             return .success(try await registry.fetchUsage(for: config))
         } catch {
-            return .failure(error.localizedDescription)
+            return .failure(classify(error))
+        }
+    }
+
+    private func classify(_ error: Error) -> FetchFailure {
+        if let secret = error as? SecretStoreError {
+            return FetchFailure(kind: .keychain, code: "\(secret.status)", message: secret.localizedDescription)
+        }
+        if let providerError = error as? ProviderError {
+            switch providerError {
+            case .networkError(let message):
+                return FetchFailure(kind: .transientNetwork, code: "provider-network", message: message)
+            case .httpError(let status, _):
+                return FetchFailureClassifier.http(status: status, message: "HTTP \(status)")
+            case .invalidAPIKey, .parseError, .unsupported:
+                return FetchFailure(kind: .nonRetryable, code: "provider",
+                                    message: providerError.localizedDescription)
+            }
+        }
+        return FetchFailureClassifier.classify(error)
+    }
+
+    private func applyFetchAttempt(_ attempt: FetchAttempt, for providerId: String) {
+        switch attempt {
+        case .success(let data):
+            ProviderLoadState.apply(.success(data), for: providerId, states: &providerStates, usage: &usageData)
+            cancelFetchRetry(for: providerId)
+        case .failure(let failure):
+            ProviderLoadState.apply(.failure(failure.message), for: providerId,
+                                    states: &providerStates, usage: &usageData)
         }
     }
 
     /// Public fetch method for single provider refresh
     func fetchUsage(for config: ProviderConfig) async {
+        cancelFetchRetry(for: config.id)
         providerStates[config.id] = .reading
-        let result = await fetchUsageResult(for: config)
-        ProviderLoadState.apply(result, for: config.id, states: &providerStates, usage: &usageData)
+        let attempt = await fetchAttempt(for: config)
+        applyFetchAttempt(attempt, for: config.id)
+        scheduleRetryIfNeeded(after: attempt, for: config)
+    }
+
+    // MARK: - Retry
+
+    private func scheduleRetryIfNeeded(after attempt: FetchAttempt, for config: ProviderConfig) {
+        guard case .failure(let failure) = attempt, failure.isRetryable else { return }
+        cancelFetchRetry(for: config.id)
+
+        let providerId = config.id
+        let providerName = config.displayName
+        let generation = UUID()
+        let logger = fetchRetryLogger
+        let cdhash = signingCDHash
+        fetchRetryGenerations[providerId] = generation
+        let engine = FetchRetryEngine(
+            policy: .default,
+            sleep: { seconds in try? await Task.sleep(for: .seconds(seconds)) },
+            log: FetchRetryLog { line in logger.notice("\(line, privacy: .public)") },
+            cdhash: { cdhash })
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            let outcome = await engine.run(providerName: providerName, providerId: providerId,
+                                           initialFailure: failure) { [weak self] in
+                guard let self else {
+                    return .failure(FetchFailure(kind: .nonRetryable, code: "deallocated",
+                                                 message: "view model gone"))
+                }
+                guard self.fetchRetryGenerations[providerId] == generation else {
+                    return .failure(FetchFailure(kind: .nonRetryable, code: "superseded",
+                                                 message: "retry superseded"))
+                }
+                guard let current = self.providers.first(where: { $0.id == providerId }),
+                      current.isEnabled else {
+                    return .failure(FetchFailure(kind: .nonRetryable, code: "disabled",
+                                                 message: "provider disabled"))
+                }
+                return await self.fetchAttempt(for: current)
+            }
+
+            guard self.fetchRetryGenerations[providerId] == generation else { return }
+            switch outcome {
+            case .succeeded(let data, _):
+                ProviderLoadState.apply(.success(data), for: providerId,
+                                        states: &self.providerStates, usage: &self.usageData)
+            case .exhausted(let failure, _):
+                ProviderLoadState.apply(.failure(failure.message), for: providerId,
+                                        states: &self.providerStates, usage: &self.usageData)
+            case .aborted, .cancelled:
+                break
+            }
+            self.fetchRetryGenerations[providerId] = nil
+            self.fetchRetryTasks[providerId] = nil
+        }
+        fetchRetryTasks[providerId] = task
+    }
+
+    private func cancelFetchRetry(for providerId: String) {
+        fetchRetryTasks[providerId]?.cancel()
+        fetchRetryTasks[providerId] = nil
+        fetchRetryGenerations[providerId] = nil
+    }
+
+    private func cancelAllFetchRetries() {
+        for task in fetchRetryTasks.values { task.cancel() }
+        fetchRetryTasks.removeAll()
+        fetchRetryGenerations.removeAll()
     }
     
     // MARK: - Polling

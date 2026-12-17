@@ -183,6 +183,26 @@ struct SecretStoreTests {
             try check(migration == nil, "migration must report an unanswered Keychain")
         }
 
+        // R6: an ACL/auth failure is distinguishable from a missing item.
+        try await withDefaults { defaults in
+            let backend = MemoryBackend()
+            backend.readError = SecretStoreError(operation: "读取", status: errSecAuthFailed)
+            let store = SecretStore(backend: backend, defaults: defaults)
+
+            let outcome = await store.read(for: "deepseek", timeout: 2)
+            try check(outcome == .authFailed(errSecAuthFailed))
+        }
+
+        // R6: a locked Keychain / missing UI is also an auth failure, not "no item".
+        try await withDefaults { defaults in
+            let backend = MemoryBackend()
+            backend.readError = SecretStoreError(operation: "读取", status: errSecInteractionNotAllowed)
+            let store = SecretStore(backend: backend, defaults: defaults)
+
+            let outcome = await store.read(for: "deepseek", timeout: 2)
+            try check(outcome == .authFailed(errSecInteractionNotAllowed))
+        }
+
         // R6: zero disables the read entirely, giving the degraded UI a deterministic trigger.
         try await withDefaults { defaults in
             let store = SecretStore(backend: MemoryBackend(), defaults: defaults)

@@ -21,10 +21,17 @@ protocol SecretBackend {
 }
 
 /// Result of a background read. `timedOut` means the value is unknown because the
-/// system call never returned; it is not a "no secret stored" answer.
+/// system call never returned; `authFailed` means the Keychain refused this binary
+/// (usually a CDHash/ACL mismatch) and retrying will only re-prompt.
 enum SecretReadOutcome: Equatable {
     case value(String?)
     case timedOut
+    case authFailed(OSStatus)
+}
+
+private enum KeychainReadDetail: Equatable {
+    case value(String?)
+    case authFailed(OSStatus)
 }
 
 private enum TimeoutResult<Value> {
@@ -121,25 +128,45 @@ final class SecretStore {
     }
 
     func read(for key: String) -> String? {
+        if case .value(let value) = readDetail(for: key) { return value }
+        return nil
+    }
+
+    /// Keeps the legacy fallback semantics of `read(for:)`, but distinguishes an
+    /// authorization failure so callers can log it and skip retries.
+    private func readDetail(for key: String) -> KeychainReadDetail {
         let account = Self.legacyPrefix + key
+        var keychainError: SecretStoreError?
         do {
             if let value = try backend.read(account: account) {
                 // Keychain is authoritative; drop any leftover plaintext copy.
                 defaults.removeObject(forKey: account)
-                return value
+                return .value(value)
             }
+        } catch let error as SecretStoreError {
+            keychainError = error
+            logger.error("读取 Keychain 失败，检查旧存储：\(error.localizedDescription, privacy: .public)")
         } catch {
             logger.error("读取 Keychain 失败，检查旧存储：\(error.localizedDescription, privacy: .public)")
         }
 
-        guard let legacy = defaults.string(forKey: account) else { return nil }
+        guard let legacy = defaults.string(forKey: account) else {
+            if let status = keychainError?.status, Self.isAuthorizationFailure(status) {
+                return .authFailed(status)
+            }
+            return .value(nil)
+        }
         do {
             try backend.write(legacy, account: account)
             defaults.removeObject(forKey: account)
         } catch {
             logger.error("旧密钥迁移失败，保留旧存储：\(error.localizedDescription, privacy: .public)")
         }
-        return legacy
+        return .value(legacy)
+    }
+
+    static func isAuthorizationFailure(_ status: OSStatus) -> Bool {
+        status == errSecAuthFailed || status == errSecInteractionNotAllowed || status == errSecUserCanceled
     }
 
     /// Runs `read(for:)` off the caller's thread. `SecItemCopyMatching` can block
@@ -148,8 +175,12 @@ final class SecretStore {
     /// skips the read entirely (fault injection for the degraded UI path).
     func read(for key: String, timeout: TimeInterval) async -> SecretReadOutcome {
         guard timeout > 0 else { return .timedOut }
-        switch await Self.raceWithTimeout(timeout, { self.read(for: key) }) {
-        case .finished(let value): return .value(value)
+        switch await Self.raceWithTimeout(timeout, { self.readDetail(for: key) }) {
+        case .finished(let detail):
+            switch detail {
+            case .value(let value): return .value(value)
+            case .authFailed(let status): return .authFailed(status)
+            }
         case .timedOut: return .timedOut
         }
     }
@@ -221,5 +252,21 @@ final class SecretStore {
                 if gate.claim() { continuation.resume(returning: .timedOut) }
             }
         }
+    }
+}
+
+/// Best-effort CDHash of the running binary; used only to explain ACL aborts.
+enum SigningIdentity {
+    static func currentCDHash() -> String? {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        var information: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation),
+                                            &information) == errSecSuccess,
+              let info = information as? [String: Any],
+              let hash = info[kSecCodeInfoUnique as String] as? Data else { return nil }
+        return hash.map { String(format: "%02x", $0) }.joined()
     }
 }
