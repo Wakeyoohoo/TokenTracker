@@ -31,6 +31,7 @@
 		A10000027 /* CodexUsageFileProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000027; };
 		A10000024 /* ProviderBrandIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000024; };
 		A10000025 /* StatusBarRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000025; };
+		A10000028 /* FetchRetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000028; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -60,6 +61,7 @@
 		B10000027 /* CodexUsageFileProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexUsageFileProvider.swift; sourceTree = "<group>"; };
 		B10000024 /* ProviderBrandIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderBrandIcon.swift; sourceTree = "<group>"; };
 		B10000025 /* StatusBarRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusBarRenderer.swift; sourceTree = "<group>"; };
+		B10000028 /* FetchRetry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FetchRetry.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -119,6 +121,7 @@
 				B10000011 /* CustomProvider.swift */,
 				B10000022 /* ClaudeCLIProvider.swift */,
 				B10000027 /* CodexUsageFileProvider.swift */,
+				B10000028 /* FetchRetry.swift */,
 			);
 			path = Providers;
 			sourceTree = "<group>";
@@ -256,6 +259,7 @@
 				A10000027 /* CodexUsageFileProvider.swift in Sources */,
 				A10000024 /* ProviderBrandIcon.swift in Sources */,
 				A10000025 /* StatusBarRenderer.swift in Sources */,
+				A10000028 /* FetchRetry.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
