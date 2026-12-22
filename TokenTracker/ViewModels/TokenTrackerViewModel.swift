@@ -459,6 +459,12 @@ final class TokenTrackerViewModel: ObservableObject {
     private func fetchAttempt(for config: ProviderConfig) async -> FetchAttempt {
         do {
             return .success(try await registry.fetchUsage(for: config))
+        } catch let fallback as CodexUsageFallbackError {
+            if let retained = fallback.retainedUsage(current: usageData[config.id]) {
+                usageData[config.id] = retained
+            }
+            return .failure(FetchFailure(kind: .nonRetryable, code: "codex-fetch",
+                                         message: fallback.localizedDescription))
         } catch {
             return .failure(classify(error))
         }

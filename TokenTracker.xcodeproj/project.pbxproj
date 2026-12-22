@@ -28,6 +28,7 @@
 		A10000018 /* AddProviderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000018; };
 		A10000019 /* Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000019; };
 		A10000020 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000020; };
+		A10000029 /* codex-usage.py in Resources */ = {isa = PBXBuildFile; fileRef = B10000029; };
 		A10000027 /* CodexUsageFileProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000027; };
 		A10000024 /* ProviderBrandIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000024; };
 		A10000025 /* StatusBarRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000025; };
@@ -57,6 +58,7 @@
 		B10000018 /* AddProviderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddProviderView.swift; sourceTree = "<group>"; };
 		B10000019 /* Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Extensions.swift; sourceTree = "<group>"; };
 		B10000020 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B10000029 /* codex-usage.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = scripts/codex-usage.py; sourceTree = "<group>"; };
 		B10000021 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B10000027 /* CodexUsageFileProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexUsageFileProvider.swift; sourceTree = "<group>"; };
 		B10000024 /* ProviderBrandIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderBrandIcon.swift; sourceTree = "<group>"; };
@@ -79,6 +81,7 @@
 			isa = PBXGroup;
 			children = (
 				E10000002 /* TokenTracker */,
+				B10000029 /* codex-usage.py */,
 				E10000009 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -226,6 +229,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000020 /* Assets.xcassets in Resources */,
+				A10000029 /* codex-usage.py in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

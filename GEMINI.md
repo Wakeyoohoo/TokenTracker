@@ -7,7 +7,7 @@ TokenTracker is a native macOS menu bar application designed to aggregate and di
 - **Main Technologies:** Swift 5.9, SwiftUI with AppKit NSStatusItem/NSPopover, macOS 14.0+ (Sonoma).
 - **Architecture:** Plugin-based `Provider` system. Each provider implements the `UsageProvider` protocol.
 - **Configuration:** 
-  - **Credentials:** Codex quota is fetched by `scripts/codex-usage.py` (online app-server call, local snapshot fallback) and read from `/tmp/tokentracker/codex-usage.json`; the app never reads credentials.
+  - **Credentials:** Codex quota is fetched by `scripts/codex-usage.py` (online app-server call, local snapshot fallback) and read from `/tmp/tokentracker/codex-usage.json`; refreshes run the bundled script with a 10-second timeout, and the app never reads credentials.
   - **Custom Providers:** Defined via JSON files in `~/.config/tokentracker/providers/`.
 - **Core Features:** 
   - Real-time usage tracking in the menu bar.

@@ -1,15 +1,41 @@
 import Foundation
 import CoreFoundation
 
-/// Reads the unified quota file written by `scripts/codex-usage.py`.
-/// The script is the only fetcher and fallback owner; this provider never calls
-/// Codex, reads auth, or scans session logs.
+struct CodexUsageFallbackError: LocalizedError {
+    let usage: UsageData
+
+    var errorDescription: String? { CodexUsageFileProvider.fallbackMessage }
+
+    func retainedUsage(current: UsageData?) -> UsageData? {
+        var retained = usage.codexQuota != nil ? usage : current
+        retained?.errorMessage = localizedDescription
+        return retained
+    }
+}
+
+/// Runs the unified Codex fetcher, then reads its JSON output. The script remains
+/// the only component that calls Codex or scans session logs.
 struct CodexUsageFileProvider: UsageProvider {
     static var providerType: ProviderType { .codexLocal }
 
+    typealias ScriptRunner = (String, TimeInterval) async -> Bool
+
     static let defaultPath = "/tmp/tokentracker/codex-usage.json"
+    static let fetchTimeout: TimeInterval = 10
+    static let fallbackMessage = "在线取数失败，已用本机快照"
     static let fiveHourMinutes = 300
     static let weeklyMinutes = 10080
+
+    private let scriptPath: String?
+    private let scriptRunner: ScriptRunner
+
+    init(
+        scriptPath: String? = Bundle.main.path(forResource: "codex-usage", ofType: "py"),
+        scriptRunner: @escaping ScriptRunner = CodexUsageFileProvider.runScript
+    ) {
+        self.scriptPath = scriptPath
+        self.scriptRunner = scriptRunner
+    }
 
     /// `TOKENTRACKER_CODEX_USAGE_PATH` must be absolute so tests never pick a
     /// relative path from an unexpected working directory.
@@ -20,10 +46,22 @@ struct CodexUsageFileProvider: UsageProvider {
     }
 
     func fetchUsage(config: ProviderConfig) async throws -> UsageData {
-        let path = Self.usagePath()
-        return await Task.detached(priority: .utility) {
-            Self.readUsage(config: config, path: path, now: Date())
+        try await fetchUsage(config: config, path: Self.usagePath(), now: Date())
+    }
+
+    func fetchUsage(config: ProviderConfig, path: String, now: Date) async throws -> UsageData {
+        var fetched = false
+        if let scriptPath {
+            fetched = await scriptRunner(scriptPath, Self.fetchTimeout)
+        }
+        var usage = await Task.detached(priority: .utility) {
+            Self.readUsage(config: config, path: path, now: now)
         }.value
+        guard fetched, usage.codexQuota?.resolvedSource != .local else {
+            usage.errorMessage = Self.fallbackMessage
+            throw CodexUsageFallbackError(usage: usage)
+        }
+        return usage
     }
 
     static func readUsage(config: ProviderConfig, path: String, now: Date) -> UsageData {
@@ -96,5 +134,30 @@ struct CodexUsageFileProvider: UsageProvider {
         if let date = formatter.date(from: value) { return date }
         formatter.formatOptions = [.withInternetDateTime]
         return formatter.date(from: value)
+    }
+
+    private static func runScript(at path: String, timeout: TimeInterval) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            process.arguments = [path]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            let timeoutItem = DispatchWorkItem {
+                if process.isRunning { process.terminate() }
+            }
+            process.terminationHandler = { process in
+                timeoutItem.cancel()
+                continuation.resume(returning: process.terminationStatus == 0)
+            }
+            do {
+                try process.run()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timeoutItem)
+            } catch {
+                timeoutItem.cancel()
+                process.terminationHandler = nil
+                continuation.resume(returning: false)
+            }
+        }
     }
 }
