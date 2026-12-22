@@ -2,7 +2,7 @@ import Foundation
 
 @main
 struct CodexUsageFileTests {
-    static func main() throws {
+    static func main() async throws {
         func check(_ condition: @autoclosure () throws -> Bool, _ message: String = "") throws {
             let passed = try condition()
             precondition(passed, message)
@@ -92,6 +92,54 @@ struct CodexUsageFileTests {
         let missing = CodexUsageFileProvider.readUsage(config: config, path: missingPath, now: now)
         try check(missing.errorMessage?.contains(missingPath) == true && missing.codexQuota == nil)
 
-        print("Codex usage-file checks passed: api/snapshot sources, windows, staleness labels, schema errors, path override")
+        let fixturePath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("codex-usage-" + UUID().uuidString + ".json")
+        try json(apiFile).write(to: fixturePath)
+        defer { try? FileManager.default.removeItem(at: fixturePath) }
+
+        // A refresh invokes the bundled script before reading its output.
+        var fetchCalls = 0
+        var invokedPath: String?
+        var invokedTimeout: TimeInterval?
+        let fetchingProvider = CodexUsageFileProvider(
+            scriptPath: "/TokenTracker.app/Contents/Resources/codex-usage.py",
+            scriptRunner: { path, timeout in
+                fetchCalls += 1
+                invokedPath = path
+                invokedTimeout = timeout
+                return true
+            })
+        let refreshed = try await fetchingProvider.fetchUsage(config: config, path: fixturePath.path, now: now)
+        try check(fetchCalls == 1 && refreshed.codexQuota?.resolvedSource == .online)
+        try check(invokedPath?.hasSuffix("/codex-usage.py") == true && invokedTimeout == 10)
+
+        // A failed script returns the previous file and keeps the stale load state.
+        let failingProvider = CodexUsageFileProvider(
+            scriptPath: "/TokenTracker.app/Contents/Resources/codex-usage.py",
+            scriptRunner: { _, _ in false })
+        do {
+            _ = try await failingProvider.fetchUsage(config: config, path: fixturePath.path, now: now)
+            preconditionFailure("A failed script must use the snapshot fallback")
+        } catch let fallback as CodexUsageFallbackError {
+            try check(fallback.localizedDescription == "在线取数失败，已用本机快照")
+            try check(fallback.usage.errorMessage == "在线取数失败，已用本机快照")
+            try check(fallback.usage.codexQuota?.primary?.usedPercent == 0)
+            var states = [config.id: ProviderLoadState.ok]
+            let retained = fallback.retainedUsage(current: refreshed)
+            var stored = [config.id: retained].compactMapValues { $0 }
+            ProviderLoadState.apply(.failure(fallback.localizedDescription),
+                                    for: config.id, states: &states, usage: &stored)
+            try check(stored[config.id]?.codexQuota?.primary?.usedPercent == 0)
+            try check(stored[config.id]?.errorMessage == "在线取数失败，已用本机快照")
+            try check(ProviderLoadState.cardStatus(config.id, states: states, usage: stored)
+                == .stale(lastUpdated: now))
+
+            let invalidFallback = CodexUsageFallbackError(usage: missing)
+            let kept = invalidFallback.retainedUsage(current: refreshed)
+            try check(kept?.codexQuota?.primary?.usedPercent == 0)
+            try check(kept?.errorMessage == "在线取数失败，已用本机快照")
+        }
+
+        print("Codex usage checks passed: file parsing, script refresh, timeout injection, snapshot fallback")
     }
 }

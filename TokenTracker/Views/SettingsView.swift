@@ -251,13 +251,13 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Label("无需 API Key，读取统一额度文件", systemImage: "lock.shield")
                                 .font(.subheadline)
-                            Text("scripts/codex-usage.py 是唯一取数入口：优先调用 codex app-server 的 account/rateLimits/read，失败时回退本机会话快照，写入 /tmp/tokentracker/codex-usage.json。应用只读该文件。")
+                            Text("scripts/codex-usage.py 是唯一取数入口：优先调用 codex app-server 的 account/rateLimits/read，失败时回退本机会话快照，写入 /tmp/tokentracker/codex-usage.json。刷新会先运行该脚本（最多 10 秒），再读取文件。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Text("定时刷新由唯一一个 launchd 任务负责：scripts/install-codex-usage-agent.sh。数据超过 15 分钟或跨过重置时间会标记为旧；本机快照可能来自不同账号或工作区。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Button("重新读取额度文件") {
+                            Button("立即取数并刷新") {
                                 Task { await viewModel.fetchUsage(for: config) }
                             }
                             .disabled(viewModel.isRefreshing)
