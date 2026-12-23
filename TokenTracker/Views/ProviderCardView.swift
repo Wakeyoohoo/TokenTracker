@@ -72,7 +72,7 @@ struct ProviderCardView: View {
                         .font(.caption2).foregroundStyle(.orange)
                 }
             } else {
-                if config.providerType == .miniMax && isPercentQuota {
+                if (config.providerType == .miniMax || config.providerType == .gemini) && isPercentQuota {
                     quotaRow(label: "5h", remaining: remainingAmount, reset: usage.refreshExpiryTimestamp, now: now)
                     quotaRow(label: "7d", remaining: usage.weeklyRemainingPercent,
                              reset: usage.weeklyRefreshExpiryTimestamp, now: now)
@@ -202,7 +202,8 @@ struct ProviderCardView: View {
                 withAnimation(.easeInOut(duration: 0.2)) { isExpanded.toggle() }
             } label: {
                 HStack {
-                    Text(config.providerType == .miniMax ? "模型额度明细" : "模型消耗明细")
+                    Text((config.providerType == .miniMax || config.providerType == .gemini)
+                         ? "模型额度明细" : "模型消耗明细")
                     Spacer()
                     Text("\(usage.modelBreakdown.count) 个")
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
@@ -220,7 +221,7 @@ struct ProviderCardView: View {
                             total > 0 ? remaining.map { $0 / total } : nil
                         }
                         Text(model.modelName).font(.caption).fontWeight(.medium)
-                        if config.providerType == .miniMax && isPercentQuota {
+                        if (config.providerType == .miniMax || config.providerType == .gemini) && isPercentQuota {
                             quotaRow(label: "5h", remaining: remaining, reset: model.refreshExpiryTimestamp, now: now)
                             quotaRow(label: "7d", remaining: model.weeklyRemainingPercent,
                                      reset: model.weeklyRefreshExpiryTimestamp, now: now)
@@ -259,6 +260,7 @@ struct ProviderCardView: View {
         case .codexLocal: return usage.codexQuota?.sourceLabel() ?? "暂无数据"
         case .deepSeek: return "API 余额"
         case .miniMax: return isPercentQuota ? "订阅额度" : "API 额度"
+        case .gemini: return "antigravity"
         default: return "用量统计"
         }
     }

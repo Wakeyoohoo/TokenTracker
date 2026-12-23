@@ -33,9 +33,11 @@ struct MenuBarPreview {
         let codex = config(.codexLocal, name: "Codex（本地快照）")
         let deepseek = config(.deepSeek, name: "DeepSeek")
         let minimax = config(.miniMax, name: "MiniMax")
+        let gemini = config(.gemini, name: "Google Gemini")
         let metrics = [StatusBarMetric(config: codex, top: "5h 70%", bottom: "7d 20%", isDimmed: false),
                        StatusBarMetric(config: deepseek, top: "¥5.9", bottom: "0%", isDimmed: false),
-                       StatusBarMetric(config: minimax, top: "5h 99%", bottom: "7d 75%", isDimmed: false)]
+                       StatusBarMetric(config: minimax, top: "5h 99%", bottom: "7d 75%", isDimmed: false),
+                       StatusBarMetric(config: gemini, top: "5h 83%", bottom: "7d 95%", isDimmed: false)]
         for brand in ["codex", "deepseek", "minimax", "claude", "gemini"] {
             precondition(NSImage(named: "Brand-" + brand) != nil, "Missing compiled brand asset: " + brand)
         }
@@ -68,6 +70,23 @@ struct MenuBarPreview {
             ModelUsage(modelName: "MiniMax-M2", inputTokens: 0, outputTokens: 0, cost: 1,
                        totalQuota: 100, remainingQuota: 99, weeklyRemainingPercent: 75)
         ]
+        var geminiUsage = UsageData.empty(providerId: gemini.id, providerName: gemini.displayName)
+        geminiUsage.currency = "Percent"
+        geminiUsage.totalQuota = 100
+        geminiUsage.usedAmount = 17.2
+        geminiUsage.remainingBalance = 82.8
+        geminiUsage.weeklyRemainingPercent = 94.6
+        geminiUsage.refreshExpiryTimestamp = now.addingTimeInterval(9180).timeIntervalSince1970
+        geminiUsage.weeklyRefreshExpiryTimestamp = now.addingTimeInterval(586_980).timeIntervalSince1970
+        geminiUsage.modelBreakdown = [
+            ModelUsage(modelName: "Gemini Models", inputTokens: 0, outputTokens: 0, cost: 0,
+                       totalQuota: 100, remainingQuota: 82.8,
+                       refreshExpiryTimestamp: geminiUsage.refreshExpiryTimestamp,
+                       weeklyRefreshExpiryTimestamp: geminiUsage.weeklyRefreshExpiryTimestamp,
+                       weeklyRemainingPercent: 94.6),
+            ModelUsage(modelName: "Claude and GPT models", inputTokens: 0, outputTokens: 0, cost: 0,
+                       totalQuota: 100, remainingQuota: 100, weeklyRemainingPercent: 100)
+        ]
         let timeoutModel = TokenTrackerViewModel()
         timeoutModel.providerStates = [deepseek.id: .failed("凭据读取超时，用量暂不可用")]
         let timeoutUsage = UsageData.empty(providerId: deepseek.id, providerName: deepseek.displayName)
@@ -87,6 +106,7 @@ struct MenuBarPreview {
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: codex, usage: onlineUsage)
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: deepseek, usage: deepseekUsage)
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: minimax, usage: minimaxUsage)
+            ProviderCardView(viewModel: TokenTrackerViewModel(), config: gemini, usage: geminiUsage)
             ProviderCardView(viewModel: timeoutModel, config: deepseek, usage: timeoutUsage)
             ProviderCardView(viewModel: staleModel, config: deepseek, usage: deepseekUsage)
             HStack(spacing: 20) {
@@ -126,8 +146,9 @@ struct MenuBarPreview {
 
         // Exercise the real menu's measured height using account-free fixture updates.
         let model = TokenTrackerViewModel()
-        model.providers = [codex, deepseek, minimax]
-        model.usageData = [codex.id: usage, deepseek.id: deepseekUsage, minimax.id: minimaxUsage]
+        model.providers = [codex, deepseek, minimax, gemini]
+        model.usageData = [codex.id: usage, deepseek.id: deepseekUsage,
+                           minimax.id: minimaxUsage, gemini.id: geminiUsage]
         model.isPopoverVisible = true
         var heights: [CGFloat] = []
         var panelWindow: NSWindow?

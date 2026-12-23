@@ -90,7 +90,7 @@ final class TokenTrackerViewModel: ObservableObject {
             guard let usage = usage else {
                 return StatusBarMetric(config: config, top: "—", bottom: "—", isDimmed: true)
             }
-            if config.providerType == .miniMax,
+            if config.providerType == .miniMax || config.providerType == .gemini,
                usage.currency == "Percent" || (!usage.modelBreakdown.isEmpty && usage.modelBreakdown.allSatisfy { $0.totalQuota == 100 }) {
                 let remaining = usage.remainingBalance ?? usage.usagePercentage.map { (1 - $0) * 100 }
                 func row(_ label: String, _ value: Double?) -> String {

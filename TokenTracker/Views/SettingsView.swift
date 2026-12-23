@@ -265,6 +265,22 @@ struct SettingsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 4)
                     }
+                } else if config.providerType == .gemini && config.endpointConfig == nil {
+                    GroupBox("Gemini / antigravity 额度") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("无需 API Key，使用本机 agy 登录态", systemImage: "lock.shield")
+                                .font(.subheadline)
+                            Text("刷新时调用 agy usage --output-format json，显示 Gemini 与 Claude/GPT 模型组的 5 小时和周额度。未安装 agy、未登录或未返回额度时显示无数据。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("立即取数并刷新") {
+                                Task { await viewModel.fetchUsage(for: config) }
+                            }
+                            .disabled(viewModel.isRefreshing)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
+                    }
                 } else {
                     GroupBox("连接配置") {
                         VStack(alignment: .leading, spacing: 10) {
