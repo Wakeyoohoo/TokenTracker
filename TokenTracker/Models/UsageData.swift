@@ -51,7 +51,7 @@ struct UsageData: Codable, Identifiable {
     /// Subscription quota observations; independent from API tokens and money.
     var codexQuota: CodexQuotaSnapshot? = nil
 
-    /// Per-account antigravity quotas from Orca; nil on the single-account agy path.
+    /// Per-account antigravity quotas; nil on the single-account direct agy path.
     var geminiAccounts: [GeminiAccountUsage]? = nil
 
     static func empty(providerId: String, providerName: String) -> UsageData {
@@ -148,7 +148,15 @@ struct ModelUsage: Codable, Identifiable {
     var weeklyRemainingPercent: Double? = nil
 }
 
-/// One antigravity account's quota as reported by `orca account list --json`.
+/// Where one antigravity account reading came from.
+enum GeminiAccountSource: String, Codable {
+    /// Direct `agy usage --output-format json` for the host's signed-in account.
+    case agy
+    /// `orca account list --json` reading; Orca refreshes it on its own schedule.
+    case orca
+}
+
+/// One antigravity account's quota and where that reading came from.
 struct GeminiAccountUsage: Codable, Identifiable {
     var id: String { accountId }
 
@@ -158,9 +166,13 @@ struct GeminiAccountUsage: Codable, Identifiable {
     let isSelected: Bool
     /// Orca has no fresh reading for this account; cached rate limits are discarded.
     let isNotRead: Bool
-    /// When Orca last read this account; the card labels these numbers as cached.
+    /// Observation time; direct agy readings use the fetch time.
     var updatedAt: Date? = nil
     let groups: [ModelUsage]
+    /// Missing on readings built before direct agy reads; treated as Orca.
+    var source: GeminiAccountSource? = nil
+
+    var resolvedSource: GeminiAccountSource { source ?? .orca }
 
     var displayName: String {
         if let email, !email.isEmpty { return email }
@@ -184,7 +196,10 @@ struct GeminiAccountUsage: Codable, Identifiable {
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.dateFormat = "HH:mm"
         formatter.timeZone = timeZone
-        return "缓存读数 · 最后读取 \(formatter.string(from: updatedAt))"
+        let time = formatter.string(from: updatedAt)
+        return resolvedSource == .agy
+            ? "直读 agy · 最后读取 \(time)"
+            : "缓存读数 · 最后读取 \(time)"
     }
 }
 

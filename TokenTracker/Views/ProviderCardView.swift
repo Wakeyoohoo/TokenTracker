@@ -300,7 +300,7 @@ struct ProviderCardView: View {
 
     private var footerLabel: String {
         if config.providerType == .codexLocal { return codexSnapshotIsOnline ? "在线更新" : "快照记录" }
-        // Per-account Gemini rows carry Orca's read time; this footer is only the app refresh.
+        // Per-account Gemini rows carry their own read time; this footer is only the app refresh.
         if config.providerType == .gemini && usage.geminiAccounts != nil { return "刷新" }
         return "更新"
     }
@@ -314,7 +314,11 @@ struct ProviderCardView: View {
         case .codexLocal: return usage.codexQuota?.sourceLabel() ?? "暂无数据"
         case .deepSeek: return "API 余额"
         case .miniMax: return isPercentQuota ? "订阅额度" : "API 额度"
-        case .gemini: return "antigravity"
+        case .gemini:
+            if let primary = usage.geminiPrimaryAccount {
+                return primary.resolvedSource == .agy ? "antigravity · agy" : "antigravity · orca 回退"
+            }
+            return "antigravity · agy"
         default: return "用量统计"
         }
     }

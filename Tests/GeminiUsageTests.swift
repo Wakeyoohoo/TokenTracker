@@ -3,8 +3,12 @@ import Foundation
 @main
 struct GeminiUsageTests {
     static func main() async throws {
-        func check(_ condition: @autoclosure () throws -> Bool, _ message: String = "") throws {
+        func check(_ condition: @autoclosure () throws -> Bool, _ message: String = "",
+                   line: Int = #line) throws {
             let passed = try condition()
+            if !passed {
+                FileHandle.standardError.write(Data("FAILED at line \(line): \(message)\n".utf8))
+            }
             precondition(passed, message)
         }
         func json(_ object: Any) throws -> Data {
@@ -53,7 +57,7 @@ struct GeminiUsageTests {
         try check(usage.fetchedAt == now && usage.rawResponse == "quota table")
         try check(usage.geminiAccounts == nil)
 
-        // Orca unavailable: fall back to the existing single-account agy path.
+        // Orca unavailable: the direct single-account agy reading stands.
         let fallbackProvider = GeminiProvider(orcaRunner: { timeout in
             try check(timeout == GeminiProvider.orcaTimeout)
             throw ProviderError.unsupported("无数据：orca unavailable")
@@ -86,9 +90,9 @@ struct GeminiUsageTests {
                             "updatedAt": 1_798_594_541_249,
                             "buckets": [
                                 bucket("gemini-weekly", group: "Gemini Models", windowMinutes: 10080,
-                                       usedPercent: 5.42458892, resetsAt: 1_799_199_153_000),
+                                       usedPercent: 50, resetsAt: 1_799_199_153_000),
                                 bucket("gemini-5h", group: "Gemini Models", windowMinutes: 300,
-                                       usedPercent: 17.17116833, resetsAt: 1_798_612_353_000),
+                                       usedPercent: 30, resetsAt: 1_798_612_353_000),
                                 bucket("3p-weekly", group: "Claude and GPT models", windowMinutes: 10080,
                                        usedPercent: 0, resetsAt: 1_798_643_782_000),
                                 bucket("3p-5h", group: "Claude and GPT models", windowMinutes: 300,
@@ -136,13 +140,12 @@ struct GeminiUsageTests {
         let active = accounts[0]
         try check(active.accountId == "acc-active" && active.displayName == "active@example.com")
         try check(active.isActive && active.isSelected && active.isCurrent && !active.isNotRead)
-        try check(active.fiveHourRemainingPercent != nil && abs(active.fiveHourRemainingPercent! - 82.82883167) < 0.000001)
-        try check(active.weeklyRemainingPercent != nil && abs(active.weeklyRemainingPercent! - 94.57541108) < 0.000001)
+        try check(active.resolvedSource == .orca)
+        try check(active.fiveHourRemainingPercent == 70 && active.weeklyRemainingPercent == 50)
         try check(active.fiveHourReset == 1_798_612_353 && active.weeklyReset == 1_799_199_153)
         try check(active.groups.count == 2)
         try check(active.groups.map(\.modelName) == ["Gemini Models", "Claude and GPT models"])
-        try check(active.groups[0].remainingQuota != nil && abs(active.groups[0].remainingQuota! - 82.82883167) < 0.000001)
-        try check(active.groups[0].weeklyRemainingPercent != nil && abs(active.groups[0].weeklyRemainingPercent! - 94.57541108) < 0.000001)
+        try check(active.groups[0].remainingQuota == 70 && active.groups[0].weeklyRemainingPercent == 50)
         try check(active.groups[0].refreshExpiryTimestamp == 1_798_612_353)
         try check(active.groups[0].weeklyRefreshExpiryTimestamp == 1_799_199_153)
         try check(active.groups[1].remainingQuota == 50 && active.groups[1].weeklyRemainingPercent == 100)
@@ -162,9 +165,8 @@ struct GeminiUsageTests {
         let cache = inactive.cacheLabel(timeZone: TimeZone(secondsFromGMT: 0)!)
         try check(cache == "缓存读数 · 最后读取 01:16")
         try check(orcaUsage.currency == "Percent" && orcaUsage.totalQuota == 100)
-        try check(orcaUsage.remainingBalance != nil && abs(orcaUsage.remainingBalance! - 82.82883167) < 0.000001)
-        try check(orcaUsage.usedAmount != nil && abs(orcaUsage.usedAmount! - 17.17116833) < 0.000001)
-        try check(orcaUsage.weeklyRemainingPercent != nil && abs(orcaUsage.weeklyRemainingPercent! - 94.57541108) < 0.000001)
+        try check(orcaUsage.remainingBalance == 70 && orcaUsage.usedAmount == 30)
+        try check(orcaUsage.weeklyRemainingPercent == 50)
         try check(orcaUsage.refreshExpiryTimestamp == 1_798_612_353 && orcaUsage.weeklyRefreshExpiryTimestamp == 1_799_199_153)
         try check(orcaUsage.modelBreakdown.isEmpty && orcaUsage.fetchedAt == now)
         try check(orcaUsage.geminiPrimaryAccount?.accountId == "acc-active")
@@ -215,16 +217,91 @@ struct GeminiUsageTests {
         try check(activeMissing.geminiPrimaryAccount?.accountId == "a")
         try check(activeMissing.geminiAccountColumns() == [StatusBarColumn(top: "5h 90%", bottom: "7d 58%")])
 
-        let orcaProvider = GeminiProvider(orcaRunner: { timeout in
+        // Direct agy wins: the active Orca account is replaced by the fresh reading, others stay Orca cache.
+        let mergedProvider = GeminiProvider(orcaRunner: { timeout in
             try check(timeout == GeminiProvider.orcaTimeout)
             return orcaData
-        }, agyRunner: { _ in
-            preconditionFailure("agy must not run when orca returns accounts")
+        }, agyRunner: { timeout in
+            try check(timeout == GeminiProvider.fetchTimeout)
+            return agyData
         })
-        let orcaFetched = try await orcaProvider.fetchUsage(config: config)
-        try check(orcaFetched.geminiAccounts?.count == 2)
+        let merged = try await mergedProvider.fetchUsage(config: config)
+        guard let mergedAccounts = merged.geminiAccounts else {
+            preconditionFailure("Direct read plus Orca roster must keep per-account sections")
+        }
+        try check(mergedAccounts.count == 2)
+        let mergedActive = mergedAccounts[0]
+        try check(mergedActive.accountId == "acc-active" && mergedActive.resolvedSource == .agy)
+        try check(mergedActive.isActive && mergedActive.isSelected && !mergedActive.isNotRead)
+        try check(mergedActive.updatedAt != nil && abs(mergedActive.updatedAt!.timeIntervalSinceNow) < 5)
+        try check(mergedActive.fiveHourRemainingPercent != nil
+                 && abs(mergedActive.fiveHourRemainingPercent! - 82.82883167) < 0.000001)
+        try check(mergedActive.weeklyRemainingPercent != nil
+                 && abs(mergedActive.weeklyRemainingPercent! - 94.57541108) < 0.000001)
+        try check(mergedActive.groups.count == 2)
+        try check(mergedActive.cacheLabel()?.hasPrefix("直读 agy · 最后读取 ") == true)
+        let mergedInactive = mergedAccounts[1]
+        try check(mergedInactive.accountId == "acc-inactive" && mergedInactive.resolvedSource == .orca)
+        try check(mergedInactive.updatedAt != nil
+                 && abs(mergedInactive.updatedAt!.timeIntervalSince1970 - 1_798_593_399.635) < 0.000001)
+        try check(mergedInactive.cacheLabel(timeZone: TimeZone(secondsFromGMT: 0)!) == "缓存读数 · 最后读取 01:16")
+        try check(mergedInactive.fiveHourRemainingPercent == 100 && mergedInactive.weeklyRemainingPercent == 58)
+        try check(abs(merged.fetchedAt.timeIntervalSinceNow) < 5 && merged.modelBreakdown.isEmpty)
+        try check(merged.remainingBalance != nil && abs(merged.remainingBalance! - 82.82883167) < 0.000001)
+        try check(merged.usedAmount != nil && abs(merged.usedAmount! - 17.17116833) < 0.000001)
+        try check(merged.weeklyRemainingPercent != nil && abs(merged.weeklyRemainingPercent! - 94.57541108) < 0.000001)
+        try check(merged.refreshExpiryTimestamp == 1_798_039_192
+                 && merged.weeklyRefreshExpiryTimestamp == 1_798_609_422)
+        try check(merged.geminiPrimaryAccount?.accountId == "acc-active")
+        try check(merged.geminiAccountColumns() == [StatusBarColumn(top: "5h 100%", bottom: "7d 58%")])
 
-        // Orca returns no accounts or bad JSON: fall back to agy.
+        // Fixed clock: updatedAt is the direct read time, not Orca's cached timestamp.
+        let fixedDirect = try GeminiProvider.parseUsage(config: config, data: agyData, now: now)
+        guard let fixedMerged = GeminiProvider.mergeDirectUsage(config: config, direct: fixedDirect,
+                                                                orcaData: orcaData, now: now),
+              let fixedActive = fixedMerged.geminiAccounts?.first else {
+            preconditionFailure("mergeDirectUsage must replace the active account")
+        }
+        try check(fixedActive.updatedAt == now && fixedActive.resolvedSource == .agy)
+        try check(fixedActive.cacheLabel(timeZone: TimeZone(secondsFromGMT: 0)!) == "直读 agy · 最后读取 04:26")
+        try check(fixedMerged.fetchedAt == now)
+
+        // Direct agy failure falls back to Orca and marks every account as Orca cache.
+        let orcaFallbackProvider = GeminiProvider(orcaRunner: { timeout in
+            try check(timeout == GeminiProvider.orcaTimeout)
+            return orcaData
+        }, agyRunner: { timeout in
+            try check(timeout == GeminiProvider.fetchTimeout)
+            throw ProviderError.unsupported("无数据：agy unavailable")
+        })
+        let orcaFallback = try await orcaFallbackProvider.fetchUsage(config: config)
+        guard let fallbackAccounts = orcaFallback.geminiAccounts else {
+            preconditionFailure("Orca fallback must keep per-account sections")
+        }
+        try check(fallbackAccounts.count == 2 && fallbackAccounts.allSatisfy { $0.resolvedSource == .orca })
+        try check(fallbackAccounts[0].fiveHourRemainingPercent == 70
+                 && fallbackAccounts[0].weeklyRemainingPercent == 50)
+        try check(fallbackAccounts[0].cacheLabel(timeZone: TimeZone(secondsFromGMT: 0)!) == "缓存读数 · 最后读取 01:35")
+        try check(orcaFallback.remainingBalance == 70 && orcaFallback.weeklyRemainingPercent == 50)
+
+        let invalidAgyProvider = GeminiProvider(orcaRunner: { _ in orcaData }, agyRunner: { _ in Data("broken".utf8) })
+        let invalidAgyFallback = try await invalidAgyProvider.fetchUsage(config: config)
+        try check(invalidAgyFallback.geminiAccounts?.count == 2
+                 && invalidAgyFallback.geminiAccounts?.allSatisfy { $0.resolvedSource == .orca } == true)
+
+        let bothFailProvider = GeminiProvider(orcaRunner: { _ in
+            throw ProviderError.unsupported("无数据：orca unavailable")
+        }, agyRunner: { _ in
+            throw ProviderError.unsupported("无数据：agy unavailable")
+        })
+        do {
+            _ = try await bothFailProvider.fetchUsage(config: config)
+            preconditionFailure("Both sources failing must throw")
+        } catch let error as ProviderError {
+            try check(error.localizedDescription.contains("agy unavailable"), error.localizedDescription)
+        }
+
+        // Orca returns no accounts or bad JSON: direct single-account agy result stands.
         let emptyOrca = try json(["ok": true, "result": ["rateLimits": [
             "antigravityAccounts": [], "inactiveAntigravityReads": []
         ]]])
@@ -234,6 +311,21 @@ struct GeminiUsageTests {
         let emptyProvider = GeminiProvider(orcaRunner: { _ in emptyOrca }, agyRunner: { _ in agyData })
         let emptyFetched = try await emptyProvider.fetchUsage(config: config)
         try check(emptyFetched.geminiAccounts == nil && emptyFetched.modelBreakdown.count == 2)
+
+        // A roster without an active/selected account cannot be merged; keep the single-account direct card.
+        let inactiveOnlyOrca = try json(["ok": true, "result": ["rateLimits": [
+            "antigravityAccounts": [[
+                "accountId": "acc-inactive-only", "email": "inactive@example.com",
+                "rateLimits": ["status": "ok", "updatedAt": 1_798_593_399_635,
+                    "buckets": [bucket("gemini-5h", group: "Gemini Models", windowMinutes: 300,
+                                       usedPercent: 0, resetsAt: nil)]]
+            ]],
+            "inactiveAntigravityReads": []
+        ]]])
+        try check(GeminiProvider.parseOrcaUsage(config: config, data: inactiveOnlyOrca, now: now)?.geminiAccounts?.count == 1)
+        let inactiveOnlyProvider = GeminiProvider(orcaRunner: { _ in inactiveOnlyOrca }, agyRunner: { _ in agyData })
+        let inactiveOnlyFetched = try await inactiveOnlyProvider.fetchUsage(config: config)
+        try check(inactiveOnlyFetched.geminiAccounts == nil && inactiveOnlyFetched.modelBreakdown.count == 2)
 
         // Invalid buckets and non-ok statuses never become zero or stale quota.
         let invalidPayload: [String: Any] = [
@@ -332,9 +424,22 @@ struct GeminiUsageTests {
             let live = try await GeminiProvider().fetchUsage(config: config)
             try check(live.remainingBalance != nil || live.weeklyRemainingPercent != nil)
             try check(!live.modelBreakdown.isEmpty || (live.geminiAccounts?.isEmpty == false))
-            print("Live usage check passed: \(live.geminiAccounts?.count ?? live.modelBreakdown.count) accounts/groups")
+            let stamp = ISO8601DateFormatter().string(from: live.fetchedAt)
+            func value(_ number: Double?) -> String {
+                number.map { String(format: "%.2f", $0) } ?? "-"
+            }
+            if let accounts = live.geminiAccounts, let primary = live.geminiPrimaryAccount {
+                try check(primary.resolvedSource == .agy)
+                let details = accounts.map { account in
+                    let updated = account.updatedAt.map { ISO8601DateFormatter().string(from: $0) } ?? "-"
+                    return "\(account.displayName)=\(account.resolvedSource.rawValue):5h=\(value(account.fiveHourRemainingPercent)),7d=\(value(account.weeklyRemainingPercent)),updated=\(updated)"
+                }.joined(separator: "; ")
+                print("Live usage at \(stamp): primary=\(primary.resolvedSource.rawValue) label=\(primary.cacheLabel() ?? "-"); accounts=[\(details)]")
+            } else {
+                print("Live usage at \(stamp): single-account 5h=\(value(live.remainingBalance)) 7d=\(value(live.weeklyRemainingPercent))")
+            }
         }
 
-        print("Gemini usage checks passed: orca per-account parsing, agy fallback, both model groups, zero quotas, no-data handling")
+        print("Gemini usage checks passed: agy direct read, orca roster merge, orca fallback, both model groups, zero quotas, no-data handling")
     }
 }

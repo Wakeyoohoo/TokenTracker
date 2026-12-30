@@ -130,7 +130,8 @@ struct MenuBarPreview {
         ]
         func geminiAccount(_ id: String, _ email: String, active: Bool, selected: Bool,
                            notRead: Bool, fiveHour: Double?, weekly: Double?,
-                           secondaryWeekly: Double? = nil, updatedAgo: TimeInterval = 600) -> GeminiAccountUsage {
+                           secondaryWeekly: Double? = nil, updatedAgo: TimeInterval = 600,
+                           source: GeminiAccountSource = .orca) -> GeminiAccountUsage {
             let groups = notRead ? [] : [
                 ModelUsage(modelName: "Gemini Models", inputTokens: 0, outputTokens: 0, cost: 0,
                            totalQuota: 100, remainingQuota: fiveHour,
@@ -145,7 +146,7 @@ struct MenuBarPreview {
             ]
             return GeminiAccountUsage(accountId: id, email: email, isActive: active, isSelected: selected,
                                       isNotRead: notRead, updatedAt: now.addingTimeInterval(-updatedAgo),
-                                      groups: groups)
+                                      groups: groups, source: source)
         }
         var geminiSingleUsage = UsageData.empty(providerId: gemini.id, providerName: gemini.displayName)
         geminiSingleUsage.currency = "Percent"
@@ -175,7 +176,7 @@ struct MenuBarPreview {
         geminiUsage.geminiAccounts = [
             geminiAccount("acc-active", "active@example.com", active: true, selected: true,
                           notRead: false, fiveHour: 82.8, weekly: 94.6, secondaryWeekly: 100,
-                          updatedAgo: 300),
+                          updatedAgo: 0, source: .agy),
             geminiAccount("acc-inactive", "inactive@example.com", active: false, selected: false,
                           notRead: false, fiveHour: 100, weekly: 58, secondaryWeekly: 50,
                           updatedAgo: 1800)
@@ -184,7 +185,7 @@ struct MenuBarPreview {
         geminiNotReadUsage.geminiAccounts = [
             geminiAccount("acc-active", "active@example.com", active: true, selected: true,
                           notRead: false, fiveHour: 82.8, weekly: 94.6, secondaryWeekly: 100,
-                          updatedAgo: 300),
+                          updatedAgo: 0, source: .agy),
             geminiAccount("acc-inactive", "inactive@example.com", active: false, selected: false,
                           notRead: true, fiveHour: nil, weekly: nil, updatedAgo: 1800)
         ]

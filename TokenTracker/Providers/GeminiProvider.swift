@@ -1,8 +1,8 @@
 import Foundation
 import CoreFoundation
 
-/// Reads antigravity subscription quotas from Orca's per-account readings,
-/// falling back to the locally authenticated agy CLI.
+/// Reads antigravity subscription quotas directly from `agy usage`, using Orca's
+/// account list for the account roster and as the fallback when agy fails.
 struct GeminiProvider: UsageProvider {
     static var providerType: ProviderType { .gemini }
     static let fetchTimeout: TimeInterval = 30
@@ -22,15 +22,52 @@ struct GeminiProvider: UsageProvider {
         if config.endpointConfig != nil {
             return try await CustomProvider().fetchUsage(config: config)
         }
-        if let data = try? await orcaRunner(Self.orcaTimeout),
-           let usage = Self.parseOrcaUsage(config: config, data: data, now: Date()) {
-            return usage
+        let now = Date()
+        let direct: UsageData
+        do {
+            let data = try await agyRunner(Self.fetchTimeout)
+            direct = try Self.parseUsage(config: config, data: data, now: now)
+        } catch {
+            if let orcaData = try? await orcaRunner(Self.orcaTimeout),
+               let usage = Self.parseOrcaUsage(config: config, data: orcaData, now: now) {
+                return usage
+            }
+            throw error
         }
-        let data = try await agyRunner(Self.fetchTimeout)
-        return try Self.parseUsage(config: config, data: data, now: Date())
+        // Orca only supplies the roster and non-active accounts; the active account keeps the direct reading.
+        if let orcaData = try? await orcaRunner(Self.orcaTimeout),
+           let merged = Self.mergeDirectUsage(config: config, direct: direct, orcaData: orcaData, now: now) {
+            return merged
+        }
+        return direct
     }
 
-    /// Returns nil when Orca has no usable antigravity accounts so the caller falls back to agy.
+    /// Replaces the active Orca account with the fresh agy reading; other accounts stay Orca cache.
+    static func mergeDirectUsage(config: ProviderConfig, direct: UsageData, orcaData: Data, now: Date) -> UsageData? {
+        guard let orca = parseOrcaUsage(config: config, data: orcaData, now: now),
+              var accounts = orca.geminiAccounts,
+              let index = accounts.firstIndex(where: { $0.isActive })
+                ?? accounts.firstIndex(where: { $0.isSelected }) else { return nil }
+        let existing = accounts[index]
+        accounts[index] = GeminiAccountUsage(
+            accountId: existing.accountId,
+            email: existing.email,
+            isActive: existing.isActive,
+            isSelected: existing.isSelected,
+            isNotRead: direct.modelBreakdown.isEmpty,
+            updatedAt: now,
+            groups: direct.modelBreakdown,
+            source: .agy
+        )
+        var usage = direct
+        usage.geminiAccounts = accounts
+        // The card renders per-account groups instead of the flat model details list.
+        usage.modelBreakdown = []
+        usage.fetchedAt = now
+        return usage
+    }
+
+    /// Returns nil when Orca has no usable antigravity accounts.
     static func parseOrcaUsage(config: ProviderConfig, data: Data, now: Date) -> UsageData? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               root["ok"] as? Bool != false,
@@ -47,7 +84,8 @@ struct GeminiProvider: UsageProvider {
         let knownIds = Set(accounts.map(\.accountId))
         for id in inactiveIds where !knownIds.contains(id) {
             accounts.append(GeminiAccountUsage(accountId: id, email: nil, isActive: false,
-                                               isSelected: false, isNotRead: true, groups: []))
+                                               isSelected: false, isNotRead: true, groups: [],
+                                               source: .orca))
         }
         guard !accounts.isEmpty else { return nil }
 
@@ -85,7 +123,8 @@ struct GeminiProvider: UsageProvider {
             isSelected: raw["selected"] as? Bool ?? false,
             isNotRead: !readable,
             updatedAt: orcaTimestamp(rateLimits?["updatedAt"]).map { Date(timeIntervalSince1970: $0) },
-            groups: readable ? groups : []
+            groups: readable ? groups : [],
+            source: .orca
         )
     }
 
