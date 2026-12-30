@@ -20,7 +20,7 @@
 5. **后台定时轮询**：
    - 可在 Settings 中将更新间隔设置为 1分钟/5分钟/15分钟等。
 6. **安全存储**：
-   - 所有的 API Key 均存储在 macOS Keychain 中的安全空间。
+   - 所有的 API Key 均保存在本机文件 `~/Library/Application Support/TokenTracker/secrets.json`（0600，明文落盘），首次启动从钥匙串一次性迁移。
    
 ## 如何使用应用
 
@@ -35,7 +35,7 @@
 所有的项目文件储存在 `/Users/wakeyoo/workspace/ai-tools/TokenTracker/TokenTracker/`
 
 - `Models/UsageData.swift` 及 `ProviderConfig.swift`: 描述了系统流转的数据实体。
-- `Storage/` 下面实现了 Keychain 和 JSON Config 管理方案。
+- `Storage/` 下面实现了文件密钥存储（含一次性钥匙串迁移）和 JSON Config 管理方案。
 - `Providers/` 包括了统一的 `UsageProvider` protocol，以及所有硬编码内置支持的提供商逻辑。最重要的文件是 **`CustomProvider.swift`**（动态表单加载器引擎）。
 - `TokenTracker.xcodeproj`: 我为了兼容菜单栏原生体验，生成了完整的 Xcode 项目属性文件。
 - `Info.plist`: 中设置了 `LSUIElement = true`，应用运行不会再 Dock 栏弹出图标，仅留存状态栏。

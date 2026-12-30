@@ -6,7 +6,7 @@ TokenTracker 是一款原生的 macOS 状态栏应用，用于聚合查询和统
 
 1. **状态栏常驻**：点击顶部菜单栏的 `📊 TT` 图标快速查看各平台消耗情况。
 2. **多平台支持**：内置主流模型提供商，显示：总花费、Tokens 消耗细分（Input/Output）、剩余额度和配额使用百分比进度条。
-3. **安全存储**：所有的 API Key 均加密存储在 macOS 的系统 Keychain 中。
+3. **安全存储**：API Key 保存在本机文件 `~/Library/Application Support/TokenTracker/secrets.json`（目录 0700、文件 0600，明文落盘）；首次启动会从钥匙串一次性迁移旧条目，之后不再访问钥匙串。
 4. **自定义配置驱动 (Custom Provider)**：提供表单化的无代码配置功能，你可以自由添加任意未内置的第三方套壳、聚合 API，只需填写 URL 并设置 JSON 返回值解析路径即可。
 5. **后台轮询与开机自启**：支持自定义设置数据刷新频率。
 
@@ -28,7 +28,7 @@ TokenTracker 是一款原生的 macOS 状态栏应用，用于聚合查询和统
    open TokenTracker.xcodeproj
    ```
 
-2. **配置签名 (Signing**)为了让 App 能够在你的电脑上运行并顺畅读取 Keychain：
+2. **配置签名 (Signing**)为了让 App 能够在你的电脑上运行并完成首次钥匙串密钥迁移：
 
    - 在 Xcode 左侧边栏点击工程文件 `TokenTracker` (带有蓝色图标那个)
    - 在主界面点击 `TokenTracker` Target
@@ -36,13 +36,13 @@ TokenTracker 是一款原生的 macOS 状态栏应用，用于聚合查询和统
    - 勾选 **Automatically manage signing**
    - 在 **Team** 下拉列表中，选择你自己的 Apple ID 或 Development Team。
 
-   > 本机开发也可以不配置 Apple Team，改用仓库内置的固定自签名证书，避免 ad-hoc 重签导致钥匙串反复授权：
+   > 本机开发也可以不配置 Apple Team，改用仓库内置的固定自签名证书，避免 ad-hoc 重签导致首次迁移旧密钥时反复授权：
    > 运行 `scripts/setup-signing-identity.sh`，再按根目录 README 的「本机签名」一节构建并用 `scripts/sign-app.sh` 重签。
 
 3. **编译并运行 (Build and Run)**
 
    - 按下快捷键 `Cmd + R` (或者点击左上角的 `▶` 播放按钮)。
-   - 首次运行如果弹出访问钥匙串 (Keychain) 权限申请，请选择**允许**。
+   - 首次运行如果需要从钥匙串迁移旧密钥，可能弹出一次访问钥匙串 (Keychain) 权限申请，请选择**允许**；迁移完成后密钥保存在本机文件，后续启动不再访问钥匙串。
 
 ### 开发构建
 

@@ -20,6 +20,11 @@ protocol SecretBackend {
     func delete(account: String) throws
 }
 
+/// Legacy backends that can enumerate accounts for the one-time import into the file backend.
+protocol SecretBackendListing {
+    func accounts() throws -> [String]
+}
+
 /// Result of a background read. `timedOut` means the value is unknown because the
 /// system call never returned; `authFailed` means the Keychain refused this binary
 /// (usually a CDHash/ACL mismatch) and retrying will only re-prompt.
@@ -27,6 +32,17 @@ enum SecretReadOutcome: Equatable {
     case value(String?)
     case timedOut
     case authFailed(OSStatus)
+}
+
+/// Result of the one-time Keychain import into the file store.
+enum KeychainMigrationOutcome: Equatable {
+    /// `secrets.json` already exists; the Keychain was not touched.
+    case alreadyMigrated
+    /// A new `secrets.json` was written with this many non-empty entries.
+    case migrated(Int)
+    /// Listed accounts failed to read; no file was written so the next launch retries.
+    case failed([String])
+    case timedOut
 }
 
 private enum KeychainReadDetail: Equatable {
@@ -53,7 +69,7 @@ private final class RaceGate: @unchecked Sendable {
     }
 }
 
-struct KeychainBackend: SecretBackend {
+struct KeychainBackend: SecretBackend, SecretBackendListing {
     let service: String
 
     init(service: String = "com.tokentracker.keys") {
@@ -109,21 +125,46 @@ struct KeychainBackend: SecretBackend {
             throw SecretStoreError(operation: "删除", status: status)
         }
     }
+
+    /// Returns account names only (no secret data), so listing does not decrypt any item.
+    func accounts() throws -> [String] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        switch status {
+        case errSecSuccess:
+            let items = result as? [[String: Any]] ?? []
+            return items.compactMap { $0[kSecAttrAccount as String] as? String }
+        case errSecItemNotFound:
+            return []
+        default:
+            throw SecretStoreError(operation: "枚举", status: status)
+        }
+    }
 }
 
-/// All API keys live in the Keychain. Old plaintext UserDefaults keys (`apikey_<provider>`)
-/// are only read as a migration fallback and are removed as soon as a Keychain write succeeds.
+/// Secrets live in `secrets.json`; the Keychain is only read once to import legacy items
+/// while the file is absent. Legacy plaintext UserDefaults keys are a last-resort fallback.
 final class SecretStore {
-    static let shared = SecretStore()
+    static let shared = SecretStore(backend: FileBackend(), legacyBackend: KeychainBackend())
 
     static let legacyPrefix = "apikey_"
 
     private let backend: SecretBackend
+    private let legacyBackend: SecretBackend?
     private let defaults: UserDefaults
     private let logger = Logger(subsystem: "com.tokentracker", category: "SecretStore")
 
-    init(backend: SecretBackend = KeychainBackend(), defaults: UserDefaults = .standard) {
+    init(backend: SecretBackend = FileBackend(),
+         legacyBackend: SecretBackend? = nil,
+         defaults: UserDefaults = .standard) {
         self.backend = backend
+        self.legacyBackend = legacyBackend
         self.defaults = defaults
     }
 
@@ -139,15 +180,15 @@ final class SecretStore {
         var keychainError: SecretStoreError?
         do {
             if let value = try backend.read(account: account) {
-                // Keychain is authoritative; drop any leftover plaintext copy.
+                // Active store is authoritative; drop any leftover plaintext copy.
                 defaults.removeObject(forKey: account)
                 return .value(value)
             }
         } catch let error as SecretStoreError {
             keychainError = error
-            logger.error("读取 Keychain 失败，检查旧存储：\(error.localizedDescription, privacy: .public)")
+            logger.error("读取密钥存储失败，检查旧存储：\(error.localizedDescription, privacy: .public)")
         } catch {
-            logger.error("读取 Keychain 失败，检查旧存储：\(error.localizedDescription, privacy: .public)")
+            logger.error("读取密钥存储失败，检查旧存储：\(error.localizedDescription, privacy: .public)")
         }
 
         guard let legacy = defaults.string(forKey: account) else {
@@ -156,13 +197,22 @@ final class SecretStore {
             }
             return .value(nil)
         }
-        do {
-            try backend.write(legacy, account: account)
-            defaults.removeObject(forKey: account)
-        } catch {
-            logger.error("旧密钥迁移失败，保留旧存储：\(error.localizedDescription, privacy: .public)")
+        if canPersistLegacyFallback {
+            do {
+                try backend.write(legacy, account: account)
+                defaults.removeObject(forKey: account)
+            } catch {
+                logger.error("旧密钥迁移失败，保留旧存储：\(error.localizedDescription, privacy: .public)")
+            }
         }
         return .value(legacy)
+    }
+
+    /// While the Keychain import is pending, legacy defaults must not create `secrets.json`
+    /// early or the next launch would skip the import.
+    private var canPersistLegacyFallback: Bool {
+        guard let fileBackend = backend as? FileBackend, legacyBackend != nil else { return true }
+        return fileBackend.fileExists
     }
 
     static func isAuthorizationFailure(_ status: OSStatus) -> Bool {
@@ -193,12 +243,12 @@ final class SecretStore {
 
     func delete(for key: String) throws {
         let account = Self.legacyPrefix + key
-        // Always clear the plaintext copy, even when the Keychain delete fails.
+        // Always clear the plaintext copy, even when the backend delete fails.
         defaults.removeObject(forKey: account)
         try backend.delete(account: account)
     }
 
-    /// Migrates every legacy `apikey_*` UserDefaults entry into the Keychain.
+    /// Migrates every legacy `apikey_*` UserDefaults entry into the active store.
     /// Returns the account names that failed; their old values stay untouched.
     @discardableResult
     func migrateLegacyDefaults() -> [String] {
@@ -227,13 +277,56 @@ final class SecretStore {
         return failures
     }
 
-    /// Background variant of `migrateLegacyDefaults()`. Returns nil when the Keychain
+    /// Background variant of `migrateLegacyDefaults()`. Returns nil when the backend
     /// did not answer in time; the legacy values stay in place for a later retry.
     func migrateLegacyDefaults(timeout: TimeInterval) async -> [String]? {
         guard timeout > 0 else { return nil }
         switch await Self.raceWithTimeout(timeout, { self.migrateLegacyDefaults() }) {
         case .finished(let failures): return failures
         case .timedOut: return nil
+        }
+    }
+
+    /// One-time import of legacy Keychain items into `secrets.json`. Once the file exists
+    /// the Keychain is never touched again; timed-out work keeps its thread blocked.
+    func migrateFromKeychainIfNeeded(timeout: TimeInterval) async -> KeychainMigrationOutcome {
+        guard timeout > 0 else { return .timedOut }
+        switch await Self.raceWithTimeout(timeout, { self.migrateFromKeychain() }) {
+        case .finished(let outcome): return outcome
+        case .timedOut: return .timedOut
+        }
+    }
+
+    private func migrateFromKeychain() -> KeychainMigrationOutcome {
+        guard let fileBackend = backend as? FileBackend else { return .alreadyMigrated }
+        guard !fileBackend.fileExists else {
+            logger.notice("secret store=file")
+            return .alreadyMigrated
+        }
+        guard let legacyBackend, let listing = legacyBackend as? SecretBackendListing else {
+            return .alreadyMigrated
+        }
+        do {
+            let accounts = try listing.accounts().filter { $0.hasPrefix(Self.legacyPrefix) }
+            var values: [String: String] = [:]
+            var failures: [String] = []
+            for account in accounts {
+                do {
+                    if let value = try legacyBackend.read(account: account), !value.isEmpty {
+                        values[account] = value
+                    }
+                } catch {
+                    failures.append(account)
+                    logger.error("迁移 Keychain 条目失败：\(account, privacy: .public)，\(error.localizedDescription, privacy: .public)")
+                }
+            }
+            guard failures.isEmpty else { return .failed(failures) }
+            try fileBackend.replaceAll(values)
+            logger.notice("secret store=file migrated=\(values.count, privacy: .public)")
+            return .migrated(values.count)
+        } catch {
+            logger.error("Keychain 迁移失败：\(error.localizedDescription, privacy: .public)")
+            return .failed([])
         }
     }
 

@@ -40,8 +40,8 @@ final class ConfigFileManager {
                 var config = try JSONDecoder().decode(ProviderConfig.self, from: data)
                 config.isBuiltIn = false
                 config.providerType = .custom
-                // Older files embedded the key. The view model moves it to the
-                // Keychain off the main thread and scrubs the file afterwards.
+                // Older files embedded the key. The view model moves it to the secret
+                // store off the main thread and scrubs the file afterwards.
                 configs.append(config)
             } catch {
                 print("Failed to load provider config from \(file.lastPathComponent): \(error)")
@@ -60,7 +60,7 @@ final class ConfigFileManager {
         
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        // Provider JSON is plaintext; the API key belongs to the Keychain only.
+        // Provider JSON is plaintext; the API key belongs to the secret store only.
         var sanitized = config
         sanitized.apiKey = ""
         let data = try encoder.encode(sanitized)

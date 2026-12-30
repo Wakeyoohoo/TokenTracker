@@ -14,7 +14,7 @@ TokenTracker 是一款 macOS 菜单栏应用，用于聚合查询和展示各 AI
 - **品牌图标** - 菜单栏采用单色品牌图标与两行指标，卡片和设置列表同步展示
 - **菜单栏常驻** - 点击顶部菜单栏图标快速查看各平台消耗情况
 - **多平台支持** - 支持 OpenAI、DeepSeek、MiniMax 等主流模型提供商（Anthropic/Gemini 需手动输入）
-- **本地存储** - API Key 存储在本地配置中
+- **本地存储** - API Key 保存在本机文件 `secrets.json`（目录 0700、文件 0600），首次启动从钥匙串一次性迁移
 - **自定义 Provider** - 支持通过配置添加任意第三方 API
 - **后台轮询** - 支持自定义刷新频率和开机自启
 
@@ -35,10 +35,10 @@ TokenTracker 是一款 macOS 菜单栏应用，用于聚合查询和展示各 AI
 
 ## 本机签名（固定自签名证书）
 
-ad-hoc 签名（`codesign -s -`）每次构建的 CDHash 都会变，而钥匙串条目的 ACL 绑定旧 CDHash，
-新构建读 API Key 就会得到 `errSecAuthFailed(-25293)`。本项目改用一张固定的本机自签名证书
-`TokenTracker Local Signing`：签名身份固定后，同一份构建产物重签出的 CDHash 不变，
-钥匙串授权可以持续复用。
+ad-hoc 签名（`codesign -s -`）每次构建的 CDHash 都会变，而旧钥匙串条目的 ACL 绑定旧 CDHash，
+首次迁移时可能因此得到 `errSecAuthFailed(-25293)`。本项目改用一张固定的本机自签名证书
+`TokenTracker Local Signing`，让开发构建的签名身份保持稳定；API Key 迁到 `secrets.json`
+后不再依赖钥匙串授权。
 
 ```bash
 # 1. 创建或复用证书（可重复执行；已存在则直接复用）
@@ -62,13 +62,15 @@ ditto build/DerivedData/Build/Products/Debug/TokenTracker.app /Applications/Toke
 - **为什么不入库**：私钥一旦入库，任何拿到仓库的人都能以这个身份签名，稳定签名也就失去了意义。
   仓库里只有固定的 CN 字符串和脚本，没有任何证书、私钥、p12 或钥匙串密码。
 - **续期**：证书有效期 10 年。需要更换时执行 `scripts/setup-signing-identity.sh --reset`；
-  新证书会改变 designated requirement，需要重新授权一次。
+  新证书会改变 designated requirement，若还需从钥匙串迁移需重新授权一次。
 - **换机器**：在新机器重新执行 `scripts/setup-signing-identity.sh` 生成新证书即可；
-  不要拷贝 p12 或私钥，也不要把钥匙串文件放进仓库。新证书同样需要一次钥匙串授权。
-- **首次授权**：从 ad-hoc 构建切换过来时，已有 API Key 条目的 ACL 仍只认旧 CDHash，
-  第一次读取会弹出一次钥匙串授权；选择「始终允许」后，同一产物的后续构建/重装不再询问。
+  不要拷贝 p12 或私钥，也不要把钥匙串文件放进仓库。新证书同样可能需要在首次迁移时授权一次。
+- **首次授权**：API Key 保存在本机文件 `~/Library/Application Support/TokenTracker/secrets.json`
+  （目录 0700、文件 0600，明文落盘）。首次启动若该文件不存在，会从钥匙串读取旧的 `apikey_*`
+  条目并一次性迁入文件，这一次仍可能弹一次登录密码；文件生成后启动不再读取钥匙串，
+  重装或改代码也不会再弹密码。旧钥匙串条目保留不删除，但读写路径不再触碰它们。
 - **限制**：这张证书没有加入系统信任设置，只用于本机 codesign，不能替代 Developer ID 做分发；
-  钥匙串 ACL 认的是代码签名本身，改代码导致 CDHash 变化后仍会再要求授权一次。
+  仅在 `secrets.json` 不存在、需要重新从钥匙串迁移时才会用到旧条目的授权。
 
 ## 快速开始
 

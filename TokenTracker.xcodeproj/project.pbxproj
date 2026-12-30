@@ -21,6 +21,7 @@
 		A10000022 /* ClaudeCLIProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000022; };
 		A10000012 /* ConfigFileManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000012; };
 		A10000013 /* SecretStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000013; };
+		A10000030 /* FileBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000030; };
 		A10000014 /* TokenTrackerViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000014; };
 		A10000015 /* MenuBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000015; };
 		A10000016 /* ProviderCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000016; };
@@ -51,6 +52,7 @@
 		B10000022 /* ClaudeCLIProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeCLIProvider.swift; sourceTree = "<group>"; };
 		B10000012 /* ConfigFileManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigFileManager.swift; sourceTree = "<group>"; };
 		B10000013 /* SecretStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecretStore.swift; sourceTree = "<group>"; };
+		B10000030 /* FileBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileBackend.swift; sourceTree = "<group>"; };
 		B10000014 /* TokenTrackerViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenTrackerViewModel.swift; sourceTree = "<group>"; };
 		B10000015 /* MenuBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarView.swift; sourceTree = "<group>"; };
 		B10000016 /* ProviderCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderCardView.swift; sourceTree = "<group>"; };
@@ -134,6 +136,7 @@
 			children = (
 				B10000012 /* ConfigFileManager.swift */,
 				B10000013 /* SecretStore.swift */,
+				B10000030 /* FileBackend.swift */,
 			);
 			path = Storage;
 			sourceTree = "<group>";
@@ -254,6 +257,7 @@
 				A10000022 /* ClaudeCLIProvider.swift in Sources */,
 				A10000012 /* ConfigFileManager.swift in Sources */,
 				A10000013 /* SecretStore.swift in Sources */,
+				A10000030 /* FileBackend.swift in Sources */,
 				A10000014 /* TokenTrackerViewModel.swift in Sources */,
 				A10000015 /* MenuBarView.swift in Sources */,
 				A10000016 /* ProviderCardView.swift in Sources */,

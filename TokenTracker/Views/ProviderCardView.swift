@@ -72,7 +72,9 @@ struct ProviderCardView: View {
                         .font(.caption2).foregroundStyle(.orange)
                 }
             } else {
-                if (config.providerType == .miniMax || config.providerType == .gemini) && isPercentQuota {
+                if config.providerType == .gemini, let accounts = usage.geminiAccounts, !accounts.isEmpty {
+                    geminiAccountSections(accounts, now: now)
+                } else if (config.providerType == .miniMax || config.providerType == .gemini) && isPercentQuota {
                     quotaRow(label: "5h", remaining: remainingAmount, reset: usage.refreshExpiryTimestamp, now: now)
                     quotaRow(label: "7d", remaining: usage.weeklyRemainingPercent,
                              reset: usage.weeklyRefreshExpiryTimestamp, now: now)
@@ -96,9 +98,7 @@ struct ProviderCardView: View {
             }
 
             HStack {
-                Text(config.providerType == .codexLocal
-                     ? (codexSnapshotIsOnline ? "在线更新" : "快照记录")
-                     : "更新")
+                Text(footerLabel)
                 Spacer()
                 Text(config.providerType == .codexLocal && usage.codexQuota == nil ? "—"
                      : observationTime.formatted(date: .abbreviated, time: .shortened))
@@ -130,6 +130,53 @@ struct ProviderCardView: View {
                   remainingFraction: remaining.map { $0 / 100 },
                   detail: remaining.map { "已用 \(percent(100 - $0))" } ?? "额度未提供",
                   trailing: resetText(reset, now: now))
+    }
+
+    private func geminiAccountSections(_ accounts: [GeminiAccountUsage], now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(accounts) { account in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Text(account.displayName)
+                            .font(.caption).fontWeight(.semibold)
+                            .lineLimit(1).truncationMode(.middle)
+                        if account.isCurrent {
+                            Text("当前使用")
+                                .font(.caption2).fontWeight(.medium)
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    if account.isNotRead {
+                        HStack(spacing: 4) {
+                            Image(systemName: "eye.slash")
+                            Text("未读取")
+                            Spacer(minLength: 0)
+                        }
+                        .font(.caption2).foregroundStyle(secondaryText)
+                    } else {
+                        if let cache = account.cacheLabel() {
+                            Text(cache).font(.caption2).foregroundStyle(secondaryText)
+                        }
+                        ForEach(account.groups) { group in
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(group.modelName)
+                                    .font(.caption2).fontWeight(.medium).foregroundStyle(secondaryText)
+                                quotaRow(label: "5h", remaining: group.remainingQuota,
+                                         reset: group.refreshExpiryTimestamp, now: now)
+                                quotaRow(label: "7d", remaining: group.weeklyRemainingPercent,
+                                         reset: group.weeklyRefreshExpiryTimestamp, now: now)
+                            }
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.secondary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
     }
 
     private func providerSummary(now: Date) -> some View {
@@ -250,6 +297,13 @@ struct ProviderCardView: View {
     }
 
     private var observationTime: Date { usage.codexQuota?.observedAt ?? usage.fetchedAt }
+
+    private var footerLabel: String {
+        if config.providerType == .codexLocal { return codexSnapshotIsOnline ? "在线更新" : "快照记录" }
+        // Per-account Gemini rows carry Orca's read time; this footer is only the app refresh.
+        if config.providerType == .gemini && usage.geminiAccounts != nil { return "刷新" }
+        return "更新"
+    }
 
     private var codexSnapshotIsOnline: Bool {
         usage.codexQuota?.resolvedSource == .online

@@ -268,9 +268,9 @@ struct SettingsView: View {
                 } else if config.providerType == .gemini && config.endpointConfig == nil {
                     GroupBox("Gemini / antigravity 额度") {
                         VStack(alignment: .leading, spacing: 8) {
-                            Label("无需 API Key，使用本机 agy 登录态", systemImage: "lock.shield")
+                            Label("无需 API Key，按账号读取本机 Orca antigravity 额度", systemImage: "lock.shield")
                                 .font(.subheadline)
-                            Text("刷新时调用 agy usage --output-format json，显示 Gemini 与 Claude/GPT 模型组的 5 小时和周额度。未安装 agy、未登录或未返回额度时显示无数据。")
+                            Text("刷新时优先读取 orca account list --json 的 antigravity 账号，按账号展示 Gemini 与 Claude/GPT 模型组的 5 小时和周额度，未读取的账号显示占位。Orca 不可用或没有账号时回退 agy usage --output-format json；都无数据时显示无数据。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Button("立即取数并刷新") {

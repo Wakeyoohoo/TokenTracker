@@ -25,7 +25,7 @@ TokenTracker is a native macOS menu bar application designed to aggregate and di
     - `CustomProvider.swift`: Generic engine for user-defined API endpoints.
   - `ViewModels/`: `TokenTrackerViewModel.swift` manages the app state and data fetching.
   - `Views/`: SwiftUI views for the menu bar, settings, and provider management.
-  - `Storage/`: Helpers for Keychain and JSON file management.
+  - `Storage/`: Secret root (`secrets.json` + one-time Keychain import) and JSON file management.
 - `scripts/`: Automation scripts for icons and DMG packaging.
 - `docs/`: Implementation plans, tasks, and walkthroughs.
 

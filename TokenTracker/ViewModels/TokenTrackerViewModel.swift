@@ -14,7 +14,7 @@ final class TokenTrackerViewModel: ObservableObject {
     @Published var lastRefreshTime: Date?
     @Published var showSettings = false
     @Published var showAddProvider = false
-    /// Non-nil when a Keychain migration or write failed; the message never contains key values.
+    /// Non-nil when a secret migration or write failed; the message never contains key values.
     @Published var storageWarning: String?
     /// Mutually exclusive per-provider load state; a success clears an earlier failure.
     @Published private(set) var providerStates: [String: ProviderLoadState] = [:]
@@ -42,15 +42,25 @@ final class TokenTrackerViewModel: ObservableObject {
     private let fetchRetryLogger = Logger(subsystem: "com.tokentracker", category: "FetchRetry")
     private lazy var signingCDHash: String? = SigningIdentity.currentCDHash()
 
-    /// Per-provider deadline for Keychain reads. The environment override exists so
+    /// Per-provider deadline for credential reads. The environment override exists so
     /// the degraded path can be exercised without breaking the real login keychain.
     static let defaultCredentialTimeout: TimeInterval = 5
+    /// The one-time Keychain import may wait for the system password prompt.
+    static let defaultMigrationTimeout: TimeInterval = 60
     static let credentialTimeoutMessage = "凭据读取超时，用量暂不可用"
 
-    static var credentialTimeout: TimeInterval {
+    private static var timeoutOverride: TimeInterval? {
         guard let raw = ProcessInfo.processInfo.environment["TOKENTRACKER_KEYCHAIN_TIMEOUT"],
-              let seconds = TimeInterval(raw) else { return defaultCredentialTimeout }
+              let seconds = TimeInterval(raw) else { return nil }
         return max(0, seconds)
+    }
+
+    static var credentialTimeout: TimeInterval {
+        timeoutOverride ?? defaultCredentialTimeout
+    }
+
+    static var migrationTimeout: TimeInterval {
+        timeoutOverride ?? defaultMigrationTimeout
     }
     
     // MARK: - Computed
@@ -98,6 +108,7 @@ final class TokenTrackerViewModel: ObservableObject {
                 }
                 return StatusBarMetric(config: config, top: row("5h", remaining),
                                        bottom: row("7d", usage.weeklyRemainingPercent),
+                                       extraColumns: usage.geminiAccountColumns(),
                                        isDimmed: isLoadFailed(config.id) || usage.errorMessage != nil)
             }
             let value = menuBarPrimaryValue(for: usage)
@@ -120,10 +131,7 @@ final class TokenTrackerViewModel: ObservableObject {
 
     /// Full provider names are retained for tooltips and VoiceOver.
     var menuBarTitle: String {
-        let rows = statusBarMetrics.map { metric in
-            "\(metric.config.displayName): \(metric.top) / \(metric.bottom)\(metric.isDimmed ? "（快照过期或数据不可用）" : "")"
-        }
-        return rows.isEmpty ? "TokenTracker" : rows.joined(separator: "\n")
+        StatusBarRenderer.menuBarTitle(for: statusBarMetrics)
     }
 
     private func menuBarPrimaryValue(for usage: UsageData) -> String {
@@ -223,13 +231,19 @@ final class TokenTrackerViewModel: ObservableObject {
     private func loadCredentials() async {
         let store = SecretStore.shared
         let timeout = Self.credentialTimeout
+        let migration = await store.migrateFromKeychainIfNeeded(timeout: Self.migrationTimeout)
+        let migrationCompleted: Bool
+        switch migration {
+        case .alreadyMigrated, .migrated: migrationCompleted = true
+        case .failed, .timedOut: migrationCompleted = false
+        }
+        let defaultsMigration = migrationCompleted
+            ? await store.migrateLegacyDefaults(timeout: timeout) : nil
         let embeddedKeys = Dictionary(
             providers
                 .filter { $0.providerType == .custom && !$0.apiKey.isEmpty }
                 .map { ($0.id, $0.apiKey) },
             uniquingKeysWith: { first, _ in first })
-
-        async let migration = store.migrateLegacyDefaults(timeout: timeout)
 
         var outcomes: [(String, SecretReadOutcome)] = []
         await withTaskGroup(of: (String, SecretReadOutcome).self) { group in
@@ -241,13 +255,28 @@ final class TokenTrackerViewModel: ObservableObject {
             for await outcome in group { outcomes.append(outcome) }
         }
 
-        if let failures = await migration {
-            storageWarning = failures.isEmpty ? nil
-                : "有 \(failures.count) 个 API Key 未能迁移到 Keychain，旧值已保留：\(failures.joined(separator: "、"))"
-        } else {
-            storageWarning = "钥匙串读取超时，旧密钥暂未迁移。"
-        }
+        applyStorageWarning(migration: migration, defaultsFailures: defaultsMigration)
         applyCredentialOutcomes(outcomes, embeddedKeys: embeddedKeys)
+    }
+
+    private func applyStorageWarning(migration: KeychainMigrationOutcome, defaultsFailures: [String]?) {
+        switch migration {
+        case .failed(let accounts) where !accounts.isEmpty:
+            storageWarning = "有 \(accounts.count) 个 API Key 未能从钥匙串迁移到本机文件，旧条目已保留："
+                + accounts.joined(separator: "、")
+        case .failed:
+            storageWarning = "钥匙串密钥迁移失败，旧条目已保留。"
+        case .timedOut:
+            storageWarning = "钥匙串迁移超时，旧密钥暂未迁移。"
+        case .alreadyMigrated, .migrated:
+            guard let defaultsFailures else {
+                storageWarning = "凭据迁移超时，旧密钥暂未迁移。"
+                return
+            }
+            storageWarning = defaultsFailures.isEmpty ? nil
+                : "有 \(defaultsFailures.count) 个 API Key 未能迁移到本机文件，旧值已保留："
+                    + defaultsFailures.joined(separator: "、")
+        }
     }
 
     private func applyCredentialOutcomes(
@@ -281,7 +310,7 @@ final class TokenTrackerViewModel: ObservableObject {
         }
 
         if !credentialFailures.isEmpty {
-            credentialLogger.info("Keychain credential unavailable for \(credentialFailures.count) provider(s)")
+            credentialLogger.info("Credential unavailable for \(credentialFailures.count) provider(s)")
             // Keychain failures are not retried: the ACL prompt will not answer itself.
             for failure in credentialFailures {
                 guard let index = providers.firstIndex(where: { $0.id == failure.id }) else { continue }
@@ -307,8 +336,8 @@ final class TokenTrackerViewModel: ObservableObject {
         fetchRetryLogger.error("\(line, privacy: .public)")
     }
 
-    /// Scrubs the plaintext key from a legacy custom-provider file once the Keychain
-    /// holds it. Left on disk when the Keychain write fails.
+    /// Scrubs the plaintext key from a legacy custom-provider file once the secret store
+    /// holds it. Left on disk when the write fails.
     private func persistEmbeddedKey(_ key: String, for config: ProviderConfig, keychainHasValue: Bool) {
         var config = config
         config.apiKey = ""
@@ -320,7 +349,7 @@ final class TokenTrackerViewModel: ObservableObject {
     }
     
     func saveProvider(_ config: ProviderConfig) {
-        // Keys go to the Keychain only; a failed write leaves the previous value in place.
+        // Keys go to the secret store only; a failed write leaves the previous value in place.
         if config.providerType != .codexLocal {
             do {
                 if config.apiKey.isEmpty {
@@ -347,7 +376,7 @@ final class TokenTrackerViewModel: ObservableObject {
     }
     
     private func reportStorageFailure(_ error: Error) {
-        storageWarning = "API Key 保存到 Keychain 失败：\(error.localizedDescription)"
+        storageWarning = "API Key 保存到本机文件失败：\(error.localizedDescription)"
     }
 
     func addCustomProvider(_ config: ProviderConfig) {

@@ -87,7 +87,8 @@ TokenTracker/
 │   ├── SettingsView.swift             # 设置页
 │   └── AddProviderView.swift          # ⭐ 新增自定义 Provider 表单
 ├── Storage/
-│   ├── SecretStore.swift              # Keychain 存储 API Key
+│   ├── SecretStore.swift              # API Key 存储与一次性钥匙串迁移
+│   ├── FileBackend.swift              # secrets.json 文件存储（0600）
 │   └── ConfigFileManager.swift        # ⭐ 加载/保存 JSON 配置文件
 └── Utilities/
     └── Extensions.swift

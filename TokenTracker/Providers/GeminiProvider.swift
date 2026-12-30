@@ -1,24 +1,173 @@
 import Foundation
 import CoreFoundation
 
-/// Reads antigravity subscription quotas through the locally authenticated agy CLI.
+/// Reads antigravity subscription quotas from Orca's per-account readings,
+/// falling back to the locally authenticated agy CLI.
 struct GeminiProvider: UsageProvider {
     static var providerType: ProviderType { .gemini }
     static let fetchTimeout: TimeInterval = 30
+    static let orcaTimeout: TimeInterval = 10
 
     typealias CommandRunner = (TimeInterval) async throws -> Data
-    private let commandRunner: CommandRunner
+    private let orcaRunner: CommandRunner
+    private let agyRunner: CommandRunner
 
-    init(commandRunner: @escaping CommandRunner = GeminiProvider.runAgyUsage) {
-        self.commandRunner = commandRunner
+    init(orcaRunner: @escaping CommandRunner = GeminiProvider.runOrcaAccountList,
+         agyRunner: @escaping CommandRunner = GeminiProvider.runAgyUsage) {
+        self.orcaRunner = orcaRunner
+        self.agyRunner = agyRunner
     }
 
     func fetchUsage(config: ProviderConfig) async throws -> UsageData {
         if config.endpointConfig != nil {
             return try await CustomProvider().fetchUsage(config: config)
         }
-        let data = try await commandRunner(Self.fetchTimeout)
+        if let data = try? await orcaRunner(Self.orcaTimeout),
+           let usage = Self.parseOrcaUsage(config: config, data: data, now: Date()) {
+            return usage
+        }
+        let data = try await agyRunner(Self.fetchTimeout)
         return try Self.parseUsage(config: config, data: data, now: Date())
+    }
+
+    /// Returns nil when Orca has no usable antigravity accounts so the caller falls back to agy.
+    static func parseOrcaUsage(config: ProviderConfig, data: Data, now: Date) -> UsageData? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              root["ok"] as? Bool != false,
+              let result = root["result"] as? [String: Any],
+              let rateLimits = result["rateLimits"] as? [String: Any] else { return nil }
+
+        let inactiveEntries = rateLimits["inactiveAntigravityReads"] as? [[String: Any]] ?? []
+        var inactiveIds = Set<String>()
+        for entry in inactiveEntries {
+            if let id = entry["accountId"] as? String, !id.isEmpty { inactiveIds.insert(id) }
+        }
+        let rawAccounts = rateLimits["antigravityAccounts"] as? [[String: Any]] ?? []
+        var accounts = rawAccounts.compactMap { parseOrcaAccount($0) }
+        let knownIds = Set(accounts.map(\.accountId))
+        for id in inactiveIds where !knownIds.contains(id) {
+            accounts.append(GeminiAccountUsage(accountId: id, email: nil, isActive: false,
+                                               isSelected: false, isNotRead: true, groups: []))
+        }
+        guard !accounts.isEmpty else { return nil }
+
+        var usage = UsageData.empty(providerId: config.id, providerName: config.displayName)
+        usage.currency = "Percent"
+        usage.totalQuota = 100
+        usage.geminiAccounts = accounts
+        if let primary = usage.geminiPrimaryAccount {
+            usage.remainingBalance = primary.fiveHourRemainingPercent
+            usage.usedAmount = primary.fiveHourRemainingPercent.map { 100 - $0 }
+            usage.refreshExpiryTimestamp = primary.fiveHourReset
+            usage.weeklyRemainingPercent = primary.weeklyRemainingPercent
+            usage.weeklyRefreshExpiryTimestamp = primary.weeklyReset
+        }
+        usage.fetchedAt = now
+        return usage
+    }
+
+    private static func parseOrcaAccount(_ raw: [String: Any]) -> GeminiAccountUsage? {
+        guard let accountId = raw["accountId"] as? String, !accountId.isEmpty else { return nil }
+        let email = (raw["email"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rateLimits = raw["rateLimits"] as? [String: Any]
+        let statusOK = rateLimits?["status"] as? String == "ok"
+        var groups = statusOK ? parseOrcaGroups(rateLimits?["buckets"] as? [[String: Any]] ?? []) : []
+        if statusOK, groups.isEmpty, let group = sessionWeeklyGroup(rateLimits) {
+            groups = [group]
+        }
+        // antigravityAccounts.rateLimits wins over inactiveAntigravityReads; the placeholder is
+        // only for a missing or non-ok reading.
+        let readable = statusOK && !groups.isEmpty
+        return GeminiAccountUsage(
+            accountId: accountId,
+            email: email?.isEmpty == false ? email : nil,
+            isActive: raw["active"] as? Bool ?? false,
+            isSelected: raw["selected"] as? Bool ?? false,
+            isNotRead: !readable,
+            updatedAt: orcaTimestamp(rateLimits?["updatedAt"]).map { Date(timeIntervalSince1970: $0) },
+            groups: readable ? groups : []
+        )
+    }
+
+    /// Settings-only accounts may expose just session/weekly; keep them readable as one group.
+    private static func sessionWeeklyGroup(_ rateLimits: [String: Any]?) -> ModelUsage? {
+        let fiveHour = quotaReading(rateLimits?["session"])
+        let weekly = quotaReading(rateLimits?["weekly"])
+        guard fiveHour != nil || weekly != nil else { return nil }
+        return ModelUsage(
+            modelName: "Gemini Models",
+            inputTokens: 0,
+            outputTokens: 0,
+            cost: 0,
+            totalQuota: 100,
+            remainingQuota: fiveHour?.remaining,
+            refreshExpiryTimestamp: fiveHour?.reset,
+            weeklyRefreshExpiryTimestamp: weekly?.reset,
+            weeklyRemainingPercent: weekly?.remaining
+        )
+    }
+
+    private static func quotaReading(_ window: Any?) -> (remaining: Double, reset: TimeInterval?)? {
+        guard let window = window as? [String: Any],
+              let used = number(window["usedPercent"]), (0...100).contains(used) else { return nil }
+        return (100 - used, orcaTimestamp(window["resetsAt"]))
+    }
+
+    private static func parseOrcaGroups(_ buckets: [[String: Any]]) -> [ModelUsage] {
+        var order: [String] = []
+        var readings: [String: OrcaGroupReading] = [:]
+        for bucket in buckets {
+            guard let group = bucket["group"] as? String, !group.isEmpty,
+                  let used = number(bucket["usedPercent"]), (0...100).contains(used),
+                  let window = orcaWindow(bucket) else { continue }
+            let reading = (remaining: 100 - used, reset: orcaTimestamp(bucket["resetsAt"]))
+            if readings[group] == nil {
+                order.append(group)
+                readings[group] = OrcaGroupReading()
+            }
+            switch window {
+            case .fiveHour: readings[group]?.fiveHour = reading
+            case .weekly: readings[group]?.weekly = reading
+            }
+        }
+        return order.compactMap { name in
+            guard let reading = readings[name], reading.fiveHour != nil || reading.weekly != nil else { return nil }
+            return ModelUsage(
+                modelName: name,
+                inputTokens: 0,
+                outputTokens: 0,
+                cost: 0,
+                totalQuota: 100,
+                remainingQuota: reading.fiveHour?.remaining,
+                refreshExpiryTimestamp: reading.fiveHour?.reset,
+                weeklyRefreshExpiryTimestamp: reading.weekly?.reset,
+                weeklyRemainingPercent: reading.weekly?.remaining
+            )
+        }
+    }
+
+    private struct OrcaGroupReading {
+        var fiveHour: (remaining: Double, reset: TimeInterval?)?
+        var weekly: (remaining: Double, reset: TimeInterval?)?
+    }
+
+    private enum QuotaWindow { case fiveHour, weekly }
+
+    private static func orcaWindow(_ bucket: [String: Any]) -> QuotaWindow? {
+        if let minutes = number(bucket["windowMinutes"]) {
+            if minutes == 300 { return .fiveHour }
+            if minutes == 10080 { return .weekly }
+        }
+        guard let id = bucket["id"] as? String else { return nil }
+        if id.hasSuffix("-5h") { return .fiveHour }
+        if id.hasSuffix("-weekly") { return .weekly }
+        return nil
+    }
+
+    /// Orca reports reset times in milliseconds; agy uses seconds.
+    private static func orcaTimestamp(_ value: Any?) -> TimeInterval? {
+        guard let milliseconds = number(value), milliseconds > 0 else { return nil }
+        return milliseconds / 1000
     }
 
     static func parseUsage(config: ProviderConfig, data: Data, now: Date) throws -> UsageData {
@@ -96,25 +245,67 @@ struct GeminiProvider: UsageProvider {
         .unsupported("无数据：\(detail)")
     }
 
+    private static func runOrcaAccountList(timeout: TimeInterval) async throws -> Data {
+        let home = NSHomeDirectory()
+        let environment = commandEnvironment(
+            extraPaths: ["/Applications/Orca.app/Contents/Resources/bin",
+                         "\(home)/Applications/Orca.app/Contents/Resources/bin"])
+        return try await runProcess(
+            arguments: ["orca", "account", "list", "--json"],
+            environment: environment,
+            timeout: timeout,
+            launchFailure: "无法启动 orca",
+            failure: { timedOut, stderr in
+                if timedOut { return "orca account list 超时" }
+                return stderr.isEmpty ? "orca account list 失败" : stderr
+            }
+        )
+    }
+
     private static func runAgyUsage(timeout: TimeInterval) async throws -> Data {
+        let environment = commandEnvironment(
+            extraPaths: [],
+            extra: ["AGY_CLI_DISABLE_AUTO_UPDATE": "true"]
+        )
+        return try await runProcess(
+            arguments: ["agy", "usage", "--output-format", "json"],
+            environment: environment,
+            timeout: timeout,
+            launchFailure: "无法启动 agy，请确认已安装",
+            failure: { timedOut, stderr in
+                if timedOut { return "agy 取数超时" }
+                return stderr.isEmpty ? "agy usage 失败，请确认已登录并升级 agy" : stderr
+            }
+        )
+    }
+
+    private static func commandEnvironment(extraPaths: [String], extra: [String: String] = [:]) -> [String: String] {
+        var environment = ProcessInfo.processInfo.environment
+        let existingPath = environment["PATH"]?.split(separator: ":").map(String.init) ?? []
+        environment["PATH"] = (existingPath + extraPaths + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])
+            .reduce(into: [String]()) { result, path in
+                if !result.contains(path) { result.append(path) }
+            }
+            .joined(separator: ":")
+        for (key, value) in extra { environment[key] = value }
+        return environment
+    }
+
+    private static func runProcess(arguments: [String],
+                                   environment: [String: String],
+                                   timeout: TimeInterval,
+                                   launchFailure: String,
+                                   failure: @escaping (_ timedOut: Bool, _ stderr: String) -> String) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             let stdout = Pipe()
             let stderr = Pipe()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = ["agy", "usage", "--output-format", "json"]
+            process.arguments = arguments
             process.currentDirectoryURL = URL(fileURLWithPath: NSTemporaryDirectory())
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = stdout
             process.standardError = stderr
-
-            var environment = ProcessInfo.processInfo.environment
-            let existingPath = environment["PATH"]?.split(separator: ":").map(String.init) ?? []
-            environment["PATH"] = (existingPath + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])
-                .reduce(into: [String]()) { result, path in
-                    if !result.contains(path) { result.append(path) }
-                }.joined(separator: ":")
-            environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
             process.environment = environment
 
             let timeoutItem = DispatchWorkItem {
@@ -124,13 +315,11 @@ struct GeminiProvider: UsageProvider {
                 timeoutItem.cancel()
                 let output = stdout.fileHandleForReading.readDataToEndOfFile()
                 let errorOutput = stderr.fileHandleForReading.readDataToEndOfFile()
-                if process.terminationReason == .uncaughtSignal && process.terminationStatus == SIGTERM {
-                    continuation.resume(throwing: noData("agy 取数超时"))
-                } else if process.terminationStatus != 0 {
+                let timedOut = process.terminationReason == .uncaughtSignal && process.terminationStatus == SIGTERM
+                if timedOut || process.terminationStatus != 0 {
                     let detail = String(data: errorOutput, encoding: .utf8)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    continuation.resume(throwing: noData(detail?.isEmpty == false
-                        ? detail! : "agy usage 失败，请确认已登录并升级 agy"))
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    continuation.resume(throwing: noData(failure(timedOut, detail)))
                 } else {
                     continuation.resume(returning: output)
                 }
@@ -141,7 +330,7 @@ struct GeminiProvider: UsageProvider {
             } catch {
                 timeoutItem.cancel()
                 process.terminationHandler = nil
-                continuation.resume(throwing: noData("无法启动 agy，请确认已安装"))
+                continuation.resume(throwing: noData(launchFailure))
             }
         }
     }

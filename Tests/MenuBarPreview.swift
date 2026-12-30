@@ -37,12 +37,70 @@ struct MenuBarPreview {
         let metrics = [StatusBarMetric(config: codex, top: "5h 70%", bottom: "7d 20%", isDimmed: false),
                        StatusBarMetric(config: deepseek, top: "¥5.9", bottom: "0%", isDimmed: false),
                        StatusBarMetric(config: minimax, top: "5h 99%", bottom: "7d 75%", isDimmed: false),
-                       StatusBarMetric(config: gemini, top: "5h 83%", bottom: "7d 95%", isDimmed: false)]
+                       StatusBarMetric(config: gemini, top: "5h 83%", bottom: "7d 95%",
+                                       extraColumns: [StatusBarColumn(top: "5h 100%", bottom: "7d 58%")],
+                                       isDimmed: false)]
         for brand in ["codex", "deepseek", "minimax", "claude", "gemini"] {
             precondition(NSImage(named: "Brand-" + brand) != nil, "Missing compiled brand asset: " + brand)
         }
         let image = StatusBarRenderer.image(metrics: metrics)!
-        precondition(image.size.height == 22 && image.size.width < 400 && image.isTemplate)
+        let singleColumnMetrics = Array(metrics.dropLast()) + [
+            StatusBarMetric(config: gemini, top: "5h 83%", bottom: "7d 95%", isDimmed: false)
+        ]
+        let singleColumnImage = StatusBarRenderer.image(metrics: singleColumnMetrics)!
+        precondition(image.size.height == 22 && image.size.width > singleColumnImage.size.width
+                     && image.size.width < 520 && image.isTemplate,
+                     "Two-account menu bar must stay 22pt high and wider than single-account within 520pt")
+        precondition(singleColumnImage.size.height == 22 && singleColumnImage.size.width < 400
+                     && singleColumnImage.isTemplate)
+        func assertNoLetterPrefix(_ title: String) {
+            for line in title.components(separatedBy: "\n") {
+                let parts = line.components(separatedBy: ": ").dropFirst().joined(separator: ": ")
+                    .components(separatedBy: " / ")
+                for part in parts {
+                    precondition(part.range(of: "^[a-zA-Z] ", options: .regularExpression) == nil,
+                                 "Status bar segment must not have single-letter prefix: \(part)")
+                }
+            }
+        }
+        let twoColTitle = StatusBarRenderer.menuBarTitle(for: metrics)
+        precondition(twoColTitle.contains("Google Gemini: 5h 83% / 7d 95% / 5h 100% / 7d 58%"), twoColTitle)
+        assertNoLetterPrefix(twoColTitle)
+        let singleColTitle = StatusBarRenderer.menuBarTitle(for: singleColumnMetrics)
+        precondition(singleColTitle.contains("Google Gemini: 5h 83% / 7d 95%")
+                     && !singleColTitle.contains("5h 100%"), singleColTitle)
+        assertNoLetterPrefix(singleColTitle)
+
+        // Verify 1px divider between Gemini's two account columns.
+        let geminiOneCol = StatusBarRenderer.image(metrics: [singleColumnMetrics[3]])!
+        let geminiTwoCol = StatusBarRenderer.image(metrics: [metrics[3]])!
+        let bitmapWidth = Int(ceil(geminiTwoCol.size.width))
+        let dividerRep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: bitmapWidth, pixelsHigh: 22,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: dividerRep)
+        geminiTwoCol.draw(in: NSRect(origin: .zero, size: geminiTwoCol.size))
+        NSGraphicsContext.restoreGraphicsState()
+        // Single-column width is 4 + textOffset + col0Width + 4; divider sits at col0End + columnGap / 2.
+        let dividerX = Int(geminiOneCol.size.width) - 4 + 5
+        let dividerAlpha = dividerRep.colorAt(x: dividerX, y: 11)?.alphaComponent ?? 0
+        precondition(dividerAlpha > 0.05 && dividerAlpha < 0.25,
+                     "Expected ~0.12 alpha 1px divider at x=\(dividerX), got \(dividerAlpha)")
+
+        var placeholderMetrics = metrics
+        placeholderMetrics[3] = StatusBarMetric(config: gemini, top: "5h 83%", bottom: "7d 95%",
+                                                extraColumns: [StatusBarColumn(top: "5h —", bottom: "7d —")],
+                                                isDimmed: false)
+        let placeholderImage = StatusBarRenderer.image(metrics: placeholderMetrics)!
+        precondition(placeholderImage.size.height == 22
+                     && placeholderImage.size.width > singleColumnImage.size.width
+                     && placeholderImage.size.width < image.size.width
+                     && placeholderImage.isTemplate)
+        let placeholderTitle = StatusBarRenderer.menuBarTitle(for: placeholderMetrics)
+        precondition(placeholderTitle.contains("5h — / 7d —"), placeholderTitle)
+        assertNoLetterPrefix(placeholderTitle)
         let now = Date()
         var usage = UsageData.empty(providerId: codex.id, providerName: codex.displayName)
         usage.codexQuota = CodexQuotaSnapshot(
@@ -70,6 +128,42 @@ struct MenuBarPreview {
             ModelUsage(modelName: "MiniMax-M2", inputTokens: 0, outputTokens: 0, cost: 1,
                        totalQuota: 100, remainingQuota: 99, weeklyRemainingPercent: 75)
         ]
+        func geminiAccount(_ id: String, _ email: String, active: Bool, selected: Bool,
+                           notRead: Bool, fiveHour: Double?, weekly: Double?,
+                           secondaryWeekly: Double? = nil, updatedAgo: TimeInterval = 600) -> GeminiAccountUsage {
+            let groups = notRead ? [] : [
+                ModelUsage(modelName: "Gemini Models", inputTokens: 0, outputTokens: 0, cost: 0,
+                           totalQuota: 100, remainingQuota: fiveHour,
+                           refreshExpiryTimestamp: now.addingTimeInterval(9180).timeIntervalSince1970,
+                           weeklyRefreshExpiryTimestamp: now.addingTimeInterval(586_980).timeIntervalSince1970,
+                           weeklyRemainingPercent: weekly),
+                ModelUsage(modelName: "Claude and GPT models", inputTokens: 0, outputTokens: 0, cost: 0,
+                           totalQuota: 100, remainingQuota: 100,
+                           refreshExpiryTimestamp: now.addingTimeInterval(10800).timeIntervalSince1970,
+                           weeklyRefreshExpiryTimestamp: now.addingTimeInterval(172_800).timeIntervalSince1970,
+                           weeklyRemainingPercent: secondaryWeekly)
+            ]
+            return GeminiAccountUsage(accountId: id, email: email, isActive: active, isSelected: selected,
+                                      isNotRead: notRead, updatedAt: now.addingTimeInterval(-updatedAgo),
+                                      groups: groups)
+        }
+        var geminiSingleUsage = UsageData.empty(providerId: gemini.id, providerName: gemini.displayName)
+        geminiSingleUsage.currency = "Percent"
+        geminiSingleUsage.totalQuota = 100
+        geminiSingleUsage.usedAmount = 17.2
+        geminiSingleUsage.remainingBalance = 82.8
+        geminiSingleUsage.weeklyRemainingPercent = 94.6
+        geminiSingleUsage.refreshExpiryTimestamp = now.addingTimeInterval(9180).timeIntervalSince1970
+        geminiSingleUsage.weeklyRefreshExpiryTimestamp = now.addingTimeInterval(586_980).timeIntervalSince1970
+        geminiSingleUsage.modelBreakdown = [
+            ModelUsage(modelName: "Gemini Models", inputTokens: 0, outputTokens: 0, cost: 0,
+                       totalQuota: 100, remainingQuota: 82.8,
+                       refreshExpiryTimestamp: geminiSingleUsage.refreshExpiryTimestamp,
+                       weeklyRefreshExpiryTimestamp: geminiSingleUsage.weeklyRefreshExpiryTimestamp,
+                       weeklyRemainingPercent: 94.6),
+            ModelUsage(modelName: "Claude and GPT models", inputTokens: 0, outputTokens: 0, cost: 0,
+                       totalQuota: 100, remainingQuota: 100, weeklyRemainingPercent: 100)
+        ]
         var geminiUsage = UsageData.empty(providerId: gemini.id, providerName: gemini.displayName)
         geminiUsage.currency = "Percent"
         geminiUsage.totalQuota = 100
@@ -78,14 +172,21 @@ struct MenuBarPreview {
         geminiUsage.weeklyRemainingPercent = 94.6
         geminiUsage.refreshExpiryTimestamp = now.addingTimeInterval(9180).timeIntervalSince1970
         geminiUsage.weeklyRefreshExpiryTimestamp = now.addingTimeInterval(586_980).timeIntervalSince1970
-        geminiUsage.modelBreakdown = [
-            ModelUsage(modelName: "Gemini Models", inputTokens: 0, outputTokens: 0, cost: 0,
-                       totalQuota: 100, remainingQuota: 82.8,
-                       refreshExpiryTimestamp: geminiUsage.refreshExpiryTimestamp,
-                       weeklyRefreshExpiryTimestamp: geminiUsage.weeklyRefreshExpiryTimestamp,
-                       weeklyRemainingPercent: 94.6),
-            ModelUsage(modelName: "Claude and GPT models", inputTokens: 0, outputTokens: 0, cost: 0,
-                       totalQuota: 100, remainingQuota: 100, weeklyRemainingPercent: 100)
+        geminiUsage.geminiAccounts = [
+            geminiAccount("acc-active", "active@example.com", active: true, selected: true,
+                          notRead: false, fiveHour: 82.8, weekly: 94.6, secondaryWeekly: 100,
+                          updatedAgo: 300),
+            geminiAccount("acc-inactive", "inactive@example.com", active: false, selected: false,
+                          notRead: false, fiveHour: 100, weekly: 58, secondaryWeekly: 50,
+                          updatedAgo: 1800)
+        ]
+        var geminiNotReadUsage = geminiUsage
+        geminiNotReadUsage.geminiAccounts = [
+            geminiAccount("acc-active", "active@example.com", active: true, selected: true,
+                          notRead: false, fiveHour: 82.8, weekly: 94.6, secondaryWeekly: 100,
+                          updatedAgo: 300),
+            geminiAccount("acc-inactive", "inactive@example.com", active: false, selected: false,
+                          notRead: true, fiveHour: nil, weekly: nil, updatedAgo: 1800)
         ]
         let timeoutModel = TokenTrackerViewModel()
         timeoutModel.providerStates = [deepseek.id: .failed("凭据读取超时，用量暂不可用")]
@@ -102,11 +203,20 @@ struct MenuBarPreview {
             Image(nsImage: image).renderingMode(.template).foregroundStyle(.white)
                 .padding(.horizontal, 12).frame(height: 34)
                 .background(Color(red: 0.12, green: 0.14, blue: 0.18)).clipShape(RoundedRectangle(cornerRadius: 8))
+            Text("菜单栏双账号两态：有数 5h 100% / 7d 58%，未读取 5h — / 7d —").font(.caption2).foregroundStyle(.secondary)
+            Image(nsImage: placeholderImage).renderingMode(.template).foregroundStyle(.black)
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(Color(red: 0.91, green: 0.93, blue: 0.96)).clipShape(RoundedRectangle(cornerRadius: 8))
+            Image(nsImage: placeholderImage).renderingMode(.template).foregroundStyle(.white)
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(Color(red: 0.12, green: 0.14, blue: 0.18)).clipShape(RoundedRectangle(cornerRadius: 8))
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: codex, usage: usage)
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: codex, usage: onlineUsage)
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: deepseek, usage: deepseekUsage)
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: minimax, usage: minimaxUsage)
             ProviderCardView(viewModel: TokenTrackerViewModel(), config: gemini, usage: geminiUsage)
+            ProviderCardView(viewModel: TokenTrackerViewModel(), config: gemini, usage: geminiNotReadUsage)
+            ProviderCardView(viewModel: TokenTrackerViewModel(), config: gemini, usage: geminiSingleUsage)
             ProviderCardView(viewModel: timeoutModel, config: deepseek, usage: timeoutUsage)
             ProviderCardView(viewModel: staleModel, config: deepseek, usage: deepseekUsage)
             HStack(spacing: 20) {
@@ -146,13 +256,14 @@ struct MenuBarPreview {
 
         // Exercise the real menu's measured height using account-free fixture updates.
         let model = TokenTrackerViewModel()
+        // Per-account Gemini content can exceed the production cap; measure it first, then cap at 900.
         model.providers = [codex, deepseek, minimax, gemini]
         model.usageData = [codex.id: usage, deepseek.id: deepseekUsage,
                            minimax.id: minimaxUsage, gemini.id: geminiUsage]
         model.isPopoverVisible = true
         var heights: [CGFloat] = []
         var panelWindow: NSWindow?
-        let panel = NSHostingView(rootView: MenuBarView(viewModel: model, maximumHeight: 900) { height in
+        let panel = NSHostingView(rootView: MenuBarView(viewModel: model, maximumHeight: 1400) { height in
             heights.append(height)
             panelWindow?.setContentSize(NSSize(width: 380, height: height))
         })
@@ -167,8 +278,13 @@ struct MenuBarPreview {
             }
         }
         settle()
+        let contentHeight = heights.last ?? 0
+        precondition(contentHeight > 900 && contentHeight < 1400,
+                     "Per-account content must exceed the 900pt menu cap: \(heights)")
+        panel.rootView.maximumHeight = 900
+        settle()
         let compactHeight = heights.last ?? 0
-        precondition(compactHeight > 0 && compactHeight < 900, "Menu must fit compact content: \(heights)")
+        precondition(compactHeight == 900, "Menu must cap overflowing content at 900pt: \(heights)")
         var tall = minimaxUsage
         tall.errorMessage = Array(repeating: "示例长内容，用于验证自动增高和高度上限。", count: 35).joined(separator: "\n")
         model.usageData[minimax.id] = tall
@@ -202,6 +318,6 @@ struct MenuBarPreview {
         settle()
         precondition(abs((heights.last ?? 0) - compactHeight) <= 1, "Collapsing content must restore height: \(heights)")
         precondition(panel.frame.width == 380, "Scrolling must preserve panel width")
-        print("Adaptive menu checks passed: content growth, 900pt limit, smaller display limit, collapse, fixed 380pt width")
+        print("Adaptive menu checks passed: content overflow, 900pt cap, smaller display limit, collapse, fixed 380pt width")
     }
 }

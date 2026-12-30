@@ -50,7 +50,10 @@ struct UsageData: Codable, Identifiable {
 
     /// Subscription quota observations; independent from API tokens and money.
     var codexQuota: CodexQuotaSnapshot? = nil
-    
+
+    /// Per-account antigravity quotas from Orca; nil on the single-account agy path.
+    var geminiAccounts: [GeminiAccountUsage]? = nil
+
     static func empty(providerId: String, providerName: String) -> UsageData {
         UsageData(
             providerId: providerId,
@@ -143,6 +146,77 @@ struct ModelUsage: Codable, Identifiable {
     var refreshExpiryTimestamp: TimeInterval? = nil // Model-level expiry unix timestamp (seconds)
     var weeklyRefreshExpiryTimestamp: TimeInterval? = nil // Model-level weekly reset unix timestamp
     var weeklyRemainingPercent: Double? = nil
+}
+
+/// One antigravity account's quota as reported by `orca account list --json`.
+struct GeminiAccountUsage: Codable, Identifiable {
+    var id: String { accountId }
+
+    let accountId: String
+    let email: String?
+    let isActive: Bool
+    let isSelected: Bool
+    /// Orca has no fresh reading for this account; cached rate limits are discarded.
+    let isNotRead: Bool
+    /// When Orca last read this account; the card labels these numbers as cached.
+    var updatedAt: Date? = nil
+    let groups: [ModelUsage]
+
+    var displayName: String {
+        if let email, !email.isEmpty { return email }
+        return String(accountId.prefix(8))
+    }
+
+    var isCurrent: Bool { isActive || isSelected }
+
+    var primaryGroup: ModelUsage? {
+        groups.first { $0.modelName == "Gemini Models" } ?? groups.first
+    }
+
+    var fiveHourRemainingPercent: Double? { primaryGroup?.remainingQuota }
+    var weeklyRemainingPercent: Double? { primaryGroup?.weeklyRemainingPercent }
+    var fiveHourReset: TimeInterval? { primaryGroup?.refreshExpiryTimestamp }
+    var weeklyReset: TimeInterval? { primaryGroup?.weeklyRefreshExpiryTimestamp }
+
+    func cacheLabel(timeZone: TimeZone = .current) -> String? {
+        guard let updatedAt else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "HH:mm"
+        formatter.timeZone = timeZone
+        return "缓存读数 · 最后读取 \(formatter.string(from: updatedAt))"
+    }
+}
+
+/// Two-line menu-bar column for one Gemini account.
+struct StatusBarColumn: Equatable {
+    let top: String
+    let bottom: String
+}
+
+extension UsageData {
+    /// Account whose Gemini Models windows drive the status item and top-level quota fields.
+    var geminiPrimaryAccount: GeminiAccountUsage? {
+        guard let accounts = geminiAccounts, !accounts.isEmpty else { return nil }
+        return accounts.first { $0.isActive }
+            ?? accounts.first { $0.isSelected }
+            ?? accounts.first { !$0.isNotRead }
+            ?? accounts.first
+    }
+
+    /// Two-line columns for accounts after the primary; capped at 1 so the menu bar shows at most two accounts.
+    func geminiAccountColumns(limit: Int = 1) -> [StatusBarColumn] {
+        guard let accounts = geminiAccounts, let primary = geminiPrimaryAccount else { return [] }
+        func row(_ label: String, _ value: Double?) -> String {
+            "\(label) " + (value.map { String(format: "%.0f%%", $0) } ?? "—")
+        }
+        return accounts.filter { $0.accountId != primary.accountId }.prefix(limit).map { account in
+            StatusBarColumn(
+                top: row("5h", account.fiveHourRemainingPercent),
+                bottom: row("7d", account.weeklyRemainingPercent)
+            )
+        }
+    }
 }
 
 /// Mutually exclusive load state for one provider.

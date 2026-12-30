@@ -39,7 +39,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.target = self
         }
 
-        // Keychain reads start only once the status item exists and never touch the main thread.
+        // Credential reads start only once the status item exists and never touch the main thread.
         viewModel.startCredentialLoad()
         startupLogger.notice("status item ready")
 
